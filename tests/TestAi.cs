@@ -168,6 +168,52 @@ static class TAi
         Eq(failRes.Ok, false, "HTTP 401 trả Ok = false");
         Eq(failRes.Error.Contains(fakeKey), false, "thông báo lỗi tuyệt đối không lộ nguyên văn khóa API");
 
+        // 4b. Rev0.9.6.2: người dùng báo khóa Gemini hoạt động ở app khác nhưng add-in báo "Không nhận dạng được nhà cung cấp".
+        // Khóa dán vào có thể kèm ký tự ẩn, dấu nháy, tiền tố TÊN=, hoặc là dạng khóa mới không bắt đầu bằng AIza.
+        Eq(AiClient.DetectProvider("\uFEFFAIzaMockGeminiKey123456"), "gemini", "khóa dán kèm BOM ở đầu vẫn nhận Gemini");
+        Eq(AiClient.DetectProvider("\u200BAIzaMockGeminiKey123456\u200B"), "gemini", "khóa kèm ký tự zero-width vẫn nhận Gemini");
+        Eq(AiClient.NormalizeKey("GEMINI_API_KEY=\"AIzaMockGeminiKey123456\""), "AIzaMockGeminiKey123456", "bỏ tiền tố GEMINI_API_KEY= và dấu nháy");
+        Eq(AiClient.NormalizeKey(" AIzaMock Gemini\r\nKey123456 "), "AIzaMockGeminiKey123456", "bỏ khoảng trắng, xuống dòng lẫn trong khóa");
+        Eq(AiClient.NormalizeKey("sk-ant-mock-123456"), "sk-ant-mock-123456", "khóa Claude bình thường giữ nguyên");
+        Eq(AiClient.ProviderForModel("gemini-3.8-flash"), "gemini", "model gemini-* thuộc Gemini");
+        Eq(AiClient.ProviderForModel("claude-sonnet-5-5"), "anthropic", "model claude-* thuộc Anthropic");
+        Eq(AiClient.ProviderForModel("gpt-4o-mini"), "openai", "model gpt-* thuộc OpenAI");
+        Eq(AiClient.ProviderForModel("o3-mini"), "openai", "model o3 thuộc OpenAI");
+        Eq(AiClient.ProviderForModel("mistral-large"), "", "model lạ không đoán");
+
+        string oddKey = "AQ.MockNewFormatKey1234567890";
+        var oddUrls = new List<string>();
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            oddUrls.Add(url);
+            if (url.Contains("generativelanguage.googleapis.com") && h.ContainsKey("x-goog-api-key") && h["x-goog-api-key"] == oddKey)
+            {
+                if (url.Contains(":generateContent"))
+                    return new AiHttpResponse { StatusCode = 200, Body = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":1}}" };
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"models\":[{\"name\":\"models/gemini-3.8-flash\",\"supportedGenerationMethods\":[\"generateContent\"]}]}" };
+            }
+            return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"Invalid key\"}}" };
+        };
+        var mOdd = AiClient.ListModels("  \"" + oddKey + "\" ");
+        Eq(mOdd.Ok && mOdd.Provider == "gemini" && mOdd.Models.Contains("gemini-3.8-flash"), true, "khóa dạng lạ: thử lần lượt và tìm ra Gemini (lỗi: " + mOdd.Error + ")");
+        Eq(oddUrls.Count > 0 && oddUrls[0].Contains("generativelanguage"), true, "khóa dạng lạ: thử Gemini trước");
+        var cOdd = AiClient.TestConnection(oddKey, "gemini-3.8-flash", 0.3, 64);
+        Eq(cOdd.Ok && cOdd.Provider == "gemini", true, "khóa dạng lạ: Kiểm tra & Lưu gọi đúng Gemini (lỗi: " + cOdd.Error + ")");
+        string oddKey2 = "ZZ.AnotherNewFormatKey987654";
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url.Contains(":generateContent") && h.ContainsKey("x-goog-api-key") && h["x-goog-api-key"] == oddKey2)
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]}}]}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{}" };
+        };
+        Eq(AiClient.Complete(oddKey2, "gemini-3.8-flash", "s", "u", 0.3, 256).Ok, true, "khóa dạng lạ đã lưu, mở lại Word: gọi theo tên model gemini-*");
+        string badOdd = "QQ.secretOddKeyDoNotLeak4321";
+        mock.Handler = delegate { return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"Invalid key " + badOdd + "\"}}" }; };
+        var mBad = AiClient.ListModels(badOdd);
+        Eq(mBad.Ok, false, "khóa dạng lạ sai: báo thất bại");
+        Eq(mBad.Error.Contains("Google Gemini") && mBad.Error.Contains("OpenAI") && mBad.Error.Contains("Anthropic"), true, "khóa dạng lạ sai: báo đã thử cả ba nhà cung cấp");
+        Eq(mBad.Error.Contains(badOdd), false, "khóa dạng lạ sai: thông báo không lộ khóa");
+
         // 5. Gọi Complete, tích lũy token phiên & Sửa câu dài / Đồng nghĩa AI
         AiSessionUsage.Reset();
         mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
@@ -515,6 +561,163 @@ static class TAi
         Eq(AiClient.WrongLanguage(enText, "Le système de pipeline fonctionne à haute pression.", true, "fr"), false, "WrongLanguage: tiếng Pháp (chữ Latin) không kiểm tra được nên không chặn");
         Eq(AiClient.WrongLanguage(enText, "Система трубопроводов работает при высоком давлении.", true, "ru"), false, "WrongLanguage: tiếng Nga đúng chữ Kirin");
         Eq(AiClient.WrongLanguage(enText, "The pipeline system operates.", true, "ru"), true, "WrongLanguage: đích tiếng Nga mà ra chữ Latin là sai");
+
+        // ===== Rev0.9.6.3: đa nhà cung cấp (Nvidia, Groq, OpenRouter, DeepSeek, Mistral, custom url|key, DeepL, nhiều hồ sơ khóa, Hỏi AI) =====
+        Eq(AiClient.DetectProvider("nvapi-mockNvidiaKey123456789"), "nvidia", "nhận dạng Nvidia NIM từ nvapi-");
+        Eq(AiClient.DetectProvider("sk-or-v1-mockOpenRouterKey123"), "openrouter", "nhận dạng OpenRouter từ sk-or-v1-");
+        Eq(AiClient.DetectProvider("gsk_mockGroqKey1234567890"), "groq", "nhận dạng Groq từ gsk_");
+        Eq(AiClient.DetectProvider("csk-mockCerebrasKey123456"), "cerebras", "nhận dạng Cerebras từ csk-");
+        Eq(AiClient.DetectProvider("12345678-1234-1234-1234-123456789012:fx"), "deepl-free", "nhận dạng DeepL Free từ hậu tố :fx");
+        Eq(AiClient.DetectProvider("https://api.example.com/v1/chat/completions|customKey123456"), "openai-compat", "nhận dạng custom url|key");
+
+        string pk, pb;
+        AiClient.ParseKeyInput("https://myproxy.local/v1/chat/completions|sk-custom999", out pk, out pb);
+        Eq(pb, "https://myproxy.local/v1", "ParseKeyInput chuẩn hóa bỏ /chat/completions");
+        Eq(pk, "sk-custom999", "ParseKeyInput giữ nguyên khóa sau dấu |");
+        AiClient.ParseKeyInput("http://localhost:11434/v1/", out pk, out pb);
+        Eq(pb, "http://localhost:11434/v1", "ParseKeyInput nhận URL nội bộ không cần khóa");
+        Eq(pk, "", "ParseKeyInput URL nội bộ trả khóa rỗng");
+
+        // Nvidia NIM: lọc bỏ model embedding/sinh học, đẩy model chat lên đầu
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url.Contains("integrate.api.nvidia.com/v1/models"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"nvidia/nv-embedqa-e5-v5\"},{\"id\":\"deepmind/alphafold2\"},{\"id\":\"meta/llama-3.3-70b-instruct\"},{\"id\":\"acme/chat-mini\"}]}" };
+            if (url.Contains("integrate.api.nvidia.com/v1/chat/completions"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"choices\":[{\"message\":{\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{}" };
+        };
+        var mNv = AiClient.ListModels("nvapi-mockNvidiaKey123456789");
+        Eq(mNv.Ok && mNv.Provider == "nvidia", true, "Nvidia ListModels thành công");
+        Eq(mNv.Models.Count == 2 && mNv.Models[0] == "meta/llama-3.3-70b-instruct", true, "Nvidia lọc bỏ embed/alphafold và đưa meta/llama lên đầu");
+        // Giả lập tắt/mở lại Word bằng ApiProvider + ApiBaseUrl (không cần RAM learned)
+        var stNv = new AppSettings { ApiProvider = mNv.Provider, ApiBaseUrl = mNv.BaseUrl, ApiKeyEnc = Secret.Protect("nvapi-mockNvidiaKey123456789"), ApiModel = "meta/llama-3.3-70b-instruct" };
+        var rNv = AiClient.AskAi(stNv, "Tóm tắt", "Đường ống vận hành ở 10 MPa.");
+        Eq(rNv.Ok && mock.LastUrl.Contains("integrate.api.nvidia.com/v1/chat/completions"), true, "Nvidia AskAi gọi đúng endpoint theo ApiProvider đã lưu");
+
+        // DeepSeek dùng tiền tố sk- trùng OpenAI: nếu OpenAI 401 thì tự thử sang DeepSeek
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url.Contains("api.deepseek.com/v1/models"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"deepseek-chat\"}]}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"Invalid key\"}}" };
+        };
+        var mDs = AiClient.ListModels("sk-mockDeepSeekKey123456789");
+        Eq(mDs.Ok && mDs.Provider == "deepseek" && mDs.Models[0] == "deepseek-chat", true, "khóa sk- của DeepSeek tự fallback khi OpenAI từ chối");
+
+        // Custom URL|key
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url == "https://custom.llm.local/v1/models")
+                return new AiHttpResponse { StatusCode = 200, Body = "[{\"id\":\"local-llama\"}]" };
+            if (url == "https://custom.llm.local/v1/chat/completions")
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"choices\":[{\"message\":{\"content\":\"Trả lời từ local\"}}]}" };
+            return new AiHttpResponse { StatusCode = 404, Body = "{}" };
+        };
+        var mCust = AiClient.ListModels("https://custom.llm.local/v1|myKey1234567890");
+        Eq(mCust.Ok && mCust.Provider == "openai-compat" && mCust.Models[0] == "local-llama", true, "custom url|key đọc được mảng JSON gốc từ /models");
+        var stCust = new AppSettings { ApiProvider = mCust.Provider, ApiBaseUrl = mCust.BaseUrl, ApiKeyEnc = Secret.Protect("myKey1234567890"), ApiModel = "local-llama" };
+        Eq(AiClient.AskAi(stCust, "Xin chào", "").Text, "Trả lời từ local", "AskAi chạy qua custom endpoint");
+
+        // DeepL Free (phương án B): kiểm tra được, chỉ dịch được, chặn Viết lại và Hỏi AI rõ ràng
+        string dlKey = "12345678-1234-1234-1234-123456789012:fx";
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url.Contains("api-free.deepl.com/v2/usage") && h.ContainsKey("Authorization") && h["Authorization"] == "DeepL-Auth-Key " + dlKey)
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"character_count\":100,\"character_limit\":500000}" };
+            if (url.Contains("api-free.deepl.com/v2/translate"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"translations\":[{\"text\":\"The design pressure is 12.50 MPa according to Clause 5.2 [1].\"}]}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{}" };
+        };
+        var mDl = AiClient.ListModels(dlKey);
+        Eq(mDl.Ok && mDl.Provider == "deepl-free" && mDl.Models[0] == "deepl-translate", true, "DeepL Free ListModels qua /v2/usage");
+        var cDl = AiClient.TestConnection(dlKey, mDl.Provider, mDl.BaseUrl, "deepl-translate", 0.3, 1024);
+        Eq(cDl.Ok && cDl.Provider == "deepl-free", true, "DeepL Free TestConnection thành công");
+        var stDl = new AppSettings { ApiProvider = "deepl-free", ApiBaseUrl = mDl.BaseUrl, ApiKeyEnc = Secret.Protect(dlKey), ApiModel = "deepl-translate" };
+        var rDlTr = AiClient.TransformText(stDl, viPressure, "", "", false, true, "en");
+        Eq(rDlTr.Ok && rDlTr.Text == enPressure, true, "DeepL dịch thành công sang tiếng Anh");
+        var rDlRw = AiClient.TransformText(stDl, viPressure, "", "", true, false, "en");
+        Eq(!rDlRw.Ok && rDlRw.Error.Contains("DeepL"), true, "DeepL chặn chế độ Viết lại với thông báo rõ");
+        var rDlAsk = AiClient.AskAi(stDl, "Giải thích", "");
+        Eq(!rDlAsk.Ok && rDlAsk.Error.Contains("DeepL"), true, "DeepL chặn Hỏi AI với thông báo rõ");
+
+        // Hồ sơ nhiều khóa API: lưu, chọn chuyển đổi và xóa
+        var multi = new AppSettings();
+        var p1 = ApiProfiles.Upsert(multi, "nvidia", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct", "nvapi-keyOne123456789");
+        var p2 = ApiProfiles.Upsert(multi, "groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "gsk_keyTwo1234567890");
+        Eq(ApiProfiles.Load(multi).Count, 2, "ApiProfiles lưu được 2 hồ sơ khóa");
+        Eq(multi.ApiProvider, "groq", "hồ sơ mới thêm trở thành khóa đang dùng");
+        Eq(ApiProfiles.Select(multi, p1.Id) && multi.ApiProvider == "nvidia", true, "ApiProfiles.Select chuyển nhanh về khóa Nvidia");
+        ApiProfiles.Delete(multi, p1.Id);
+        Eq(ApiProfiles.Load(multi).Count == 1 && multi.ApiProvider == "groq", true, "ApiProfiles.Delete xóa đúng hồ sơ và chuyển sang hồ sơ còn lại");
+
+        // WordText.InsertAtCursor chèn tại vị trí con trỏ
+        var askDoc = new FmtDoc("AB\r");
+        var askApp = new FmtApp(askDoc, new FmtSel(askDoc, 1, 1));
+        var askWtx = new WordText(askApp);
+        askWtx.InsertAtCursor("XYZ");
+        Eq(askDoc.Buf.ToString(), "AXYZB\r", "InsertAtCursor chèn đúng vị trí con trỏ");
+
+        // ===== Rev0.9.6.5: khóa cổng third party không bị gán nhầm OpenRouter =====
+        // OpenRouter /models công khai (khóa sai vẫn 200), /key cần khóa thật.
+        var orCalls = new List<string>();
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            orCalls.Add(url);
+            if (url.Contains("openrouter.ai/api/v1/models"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"anthropic/claude-opus-5.5\"}]}" };
+            if (url.Contains("openrouter.ai/api/v1/key"))
+                return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"Invalid API key: this is not an OpenRouter API key.\"}}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"Incorrect API key\"}}" };
+        };
+        var gwOr = AiClient.ListModels("sk-thirdPartyMockKey012345", "openrouter", "");
+        Eq(gwOr.Ok, false, "khóa sk- không phải sk-or- không được nhận là OpenRouter dù /models công khai trả 200");
+        Eq(gwOr.Error.Contains("https://"), true, "lỗi có gợi ý nhập địa chỉ cổng dạng url|khóa");
+        Eq(AiClient.ResolveProviderAndBase("sk-thirdPartyMockKey012345", "openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-opus-5.5", out pb), "openai", "provider openrouter đã lưu nhầm được bỏ qua khi khóa không có tiền tố sk-or-");
+        Eq(AiClient.ResolveProviderAndBase("sk-or-v1-realOpenRouterKey0123456", "openrouter", "", "x/y", out pb), "openrouter", "khóa sk-or- thật vẫn giữ OpenRouter");
+        // OpenRouter thật: /key trả 200 nên vẫn nhận
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url.Contains("openrouter.ai/api/v1/models"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"meta/llama-3.3-70b-instruct:free\"}]}" };
+            if (url.Contains("openrouter.ai/api/v1/key"))
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":{\"label\":\"x\"}}" };
+            return new AiHttpResponse { StatusCode = 404, Body = "{}" };
+        };
+        Eq(AiClient.ListModels("sk-or-v1-realOpenRouterKey0123456").Ok, true, "khóa OpenRouter thật vẫn tải được danh sách model");
+        // Cổng third party dán thiếu /v1: tự thử /v1 cho cả danh sách model lẫn chat
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            if (url == "https://gw.example.com/v1/models")
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"anthropic/claude-opus-5.5\"}]}" };
+            if (url == "https://gw.example.com/v1/chat/completions")
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}" };
+            return new AiHttpResponse { StatusCode = 404, Body = "{}" };
+        };
+        var gwList = AiClient.ListModels("https://gw.example.com|sk-gwkey0123456789");
+        Eq(gwList.Ok && gwList.BaseUrl == "https://gw.example.com/v1", true, "URL cổng thiếu /v1 được tự bổ sung khi tải model");
+        var gwChat = AiClient.Complete("https://gw.example.com|sk-gwkey0123456789", "", "", "anthropic/claude-opus-5.5", "sys", "hi", 0.3, 1024);
+        Eq(gwChat.Ok && gwChat.BaseUrl == "https://gw.example.com/v1", true, "chat qua cổng thiếu /v1 tự sửa và trả địa chỉ đúng để lưu");
+
+        // ===== Rev0.9.6.6: chọn nhà cung cấp trước, không dò mò =====
+        var pcs = AiClient.ProviderChoices();
+        Eq(pcs[pcs.Count - 1].Key == "openai-compat" && pcs.Any(x => x.Key == "openrouter") && pcs.Any(x => x.Key == "gemini"), true, "ProviderChoices: có các nhà cung cấp chính, cổng tùy chỉnh nằm cuối");
+        var hitUrls = new List<string>();
+        mock.Handler = delegate(string m, string url, Dictionary<string, string> h, string b)
+        {
+            hitUrls.Add(url);
+            if (url == "https://gw2.example.com/v1/models")
+                return new AiHttpResponse { StatusCode = 200, Body = "{\"data\":[{\"id\":\"gpt-5-mini\"}]}" };
+            return new AiHttpResponse { StatusCode = 401, Body = "{\"error\":{\"message\":\"bad key\"}}" };
+        };
+        var chOai = AiClient.ListModelsForProvider("sk-thirdPartyMockKey012345", "openai", "");
+        Eq(chOai.Ok, false, "đã chọn OpenAI mà khóa sai thì báo lỗi");
+        Eq(hitUrls.Count == 1 && hitUrls[0].Contains("api.openai.com"), true, "đã chọn OpenAI chỉ hỏi đúng OpenAI, không dò DeepSeek/Moonshot/OpenRouter");
+        Eq(chOai.Error.Contains("Cổng tùy chỉnh"), true, "lỗi gợi ý chọn Cổng tùy chỉnh");
+        var chNoBase = AiClient.ListModelsForProvider("sk-gw2key0123456789", "openai-compat", "");
+        Eq(chNoBase.Ok == false && chNoBase.Error.Contains("địa chỉ cổng"), true, "Cổng tùy chỉnh thiếu địa chỉ thì báo cần địa chỉ");
+        var chGw = AiClient.ListModelsForProvider("sk-gw2key0123456789", "openai-compat", "https://gw2.example.com/v1/");
+        Eq(chGw.Ok && chGw.Provider == "openai-compat" && chGw.BaseUrl == "https://gw2.example.com/v1", true, "Cổng tùy chỉnh + địa chỉ: tải được model, lưu địa chỉ đã chuẩn hóa");
 
         Console.WriteLine(fails == 0 ? "ALL PASS (" + total + ")" : "FAILED " + fails + " / " + total);
         return fails;

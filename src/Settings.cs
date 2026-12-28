@@ -1,4 +1,4 @@
-﻿// Trợ lý Kỹ thuật - Rev0.4: lưu và nạp cài đặt (tệp văn bản đơn giản trong %AppData%).
+// Trợ lý Kỹ thuật - Rev0.4: lưu và nạp cài đặt (tệp văn bản đơn giản trong %AppData%).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -18,7 +18,7 @@ namespace TroLyKyThuat
         public string FontName = "Times New Roman";
         public double FontSize = 11;
         public int HdrAlign = 1;               // 0 trái, 1 giữa, 2 phải
-        public int TextAlign = 0;              // 0 trái, 3 hai bên
+        public int TextAlign = 0;              // 0 trái, 1 giữa, 3 hai bên
         public int NumAlign = 2;               // 0 trái, 1 giữa, 2 phải
         public bool Zebra = false;
         public string ZebraColor = "F2F2F2";
@@ -71,8 +71,11 @@ namespace TroLyKyThuat
         public string Language = "vi";         // Rev0.9.6: ngôn ngữ giao diện, vi hoặc en (mặc định vi để không đổi giao diện của người dùng cũ)
         // --- AI trực tuyến (khóa được mã hóa bằng DPAPI theo người dùng Windows hiện tại) ---
         public string ApiProvider = "";
+        public string ApiBaseUrl = "";
         public string ApiKeyEnc = "";
         public string ApiModel = "";
+        public string ApiProfileId = "";
+        public string ApiProfilesEnc = "";
         public double AiTemp = 0.3;
         public int AiMaxTokens = 1024;
         public string AiTone = "Chuyên nghiệp kỹ thuật";
@@ -163,8 +166,12 @@ namespace TroLyKyThuat
                 { string pa = Str(map, "ParaAlign", s.ParaAlign); if (pa == "left" || pa == "center" || pa == "right" || pa == "justify") s.ParaAlign = pa; }
                 { string lg = Str(map, "Language", s.Language); if (lg == "vi" || lg == "en") s.Language = lg; }
                 s.ParaHangingCm = Clamp(Dbl(map, "ParaHangingCm", s.ParaHangingCm), 0.0, 5.0);
-                s.ApiProvider = Str(map, "ApiProvider", s.ApiProvider); s.ApiKeyEnc = Str(map, "ApiKeyEnc", s.ApiKeyEnc);
+                s.ApiProvider = Str(map, "ApiProvider", s.ApiProvider);
+                s.ApiBaseUrl = Str(map, "ApiBaseUrl", s.ApiBaseUrl);
+                s.ApiKeyEnc = Str(map, "ApiKeyEnc", s.ApiKeyEnc);
                 s.ApiModel = Str(map, "ApiModel", s.ApiModel);
+                s.ApiProfileId = Str(map, "ApiProfileId", s.ApiProfileId);
+                s.ApiProfilesEnc = Str(map, "ApiProfilesEnc", s.ApiProfilesEnc);
                 s.AiTemp = Clamp(Dbl(map, "AiTemp", s.AiTemp), 0.0, 2.0);
                 s.AiMaxTokens = Math.Max(64, Math.Min(8192, Int(map, "AiMaxTokens", s.AiMaxTokens)));
                 s.AiTone = Str(map, "AiTone", s.AiTone);
@@ -248,8 +255,8 @@ namespace TroLyKyThuat
                 Add(sb, "ParaAlign", ParaAlign);
                 Add(sb, "Language", Language);
                 Add(sb, "ParaHangingCm", ParaHangingCm.ToString(CultureInfo.InvariantCulture));
-                Add(sb, "ApiProvider", ApiProvider); Add(sb, "ApiKeyEnc", ApiKeyEnc);
-                Add(sb, "ApiModel", ApiModel);
+                Add(sb, "ApiProvider", ApiProvider); Add(sb, "ApiBaseUrl", ApiBaseUrl); Add(sb, "ApiKeyEnc", ApiKeyEnc);
+                Add(sb, "ApiModel", ApiModel); Add(sb, "ApiProfileId", ApiProfileId); Add(sb, "ApiProfilesEnc", ApiProfilesEnc);
                 Add(sb, "AiTemp", AiTemp.ToString(CultureInfo.InvariantCulture));
                 Add(sb, "AiMaxTokens", AiMaxTokens.ToString(CultureInfo.InvariantCulture));
                 Add(sb, "AiTone", AiTone);
@@ -348,6 +355,7 @@ namespace TroLyKyThuat
                 case "bdStDot": s.BorderStyle = 2; return "Đã đặt kiểu viền: nét chấm." + Hint;
                 case "zebraToggle": s.Zebra = !s.Zebra; return (s.Zebra ? "Đã bật tô xen kẽ dòng chẵn." : "Đã tắt tô xen kẽ.") + Hint;
                 case "txtAlL": s.TextAlign = 0; return "Đã đặt căn ô chữ: trái." + Hint;
+                case "txtAlC": s.TextAlign = 1; return "Đã đặt căn ô chữ: giữa." + Hint;
                 case "txtAlJ": s.TextAlign = 3; return "Đã đặt căn ô chữ: hai bên." + Hint;
                 case "numAlL": s.NumAlign = 0; return "Đã đặt căn ô số: trái." + Hint;
                 case "numAlC": s.NumAlign = 1; return "Đã đặt căn ô số: giữa." + Hint;

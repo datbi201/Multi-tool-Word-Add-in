@@ -1,4 +1,4 @@
-﻿// Trợ lý Kỹ thuật - Rev0.9.5: cửa sổ Cài đặt riêng (mở từ nút Cài đặt trên Ribbon): quy ước số, áp dụng master style, khóa API, trợ giúp.
+﻿// Trợ lý Kỹ thuật - Rev0.9.6.3: phần điều khiển Cài đặt (nhúng được trong TaskPane hoặc mở cửa sổ riêng), hỗ trợ nhiều hồ sơ khóa API.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -10,51 +10,56 @@ using System.Windows.Forms;
 
 namespace TroLyKyThuat
 {
-    public sealed class SettingsForm : Form
+    public sealed class SettingsControl : UserControl
     {
         AppSettings st = AppSettings.Load();
-        readonly ToolTip tip = new ToolTip();
+        readonly ToolTip tip;
+        readonly bool embedded;
+        readonly Action onSaved;
+        Panel scroll;
         FlowLayoutPanel f;
-        int W = 480;
-        ComboBox cbLang, cbParaAlign, cbNumStyle, cbNumDec, cbCalcDec, cbCalcFmt, cbSciDec, cbUnitNames, cbPagePaper, cbAiModel;
+        int W = 440;
+        ComboBox cbLang, cbParaAlign, cbNumStyle, cbNumDec, cbCalcDec, cbCalcFmt, cbSciDec, cbUnitNames, cbPagePaper, cbAiProfile, cbAiModel, cbAiProv;
         CheckBox chThou, chAddDec, chTop, chClear, chDlg;
-        TextBox tbKey, tbAiTemp, tbAiMaxTok;
+        TextBox tbKey, tbAiTemp, tbAiMaxTok, tbAiBase;
         TextBox tbPtTop, tbPtBot, tbPtLeft, tbPtRight, tbLnTop, tbLnBot, tbLnLeft, tbLnRight, tbHdrDist, tbFtrDist;
         TextBox tbSzTnr, tbSzArial, tbLineSp, tbSpBef, tbSpAft, tbFirstLine, tbHanging;
         Label lblKey, lblAiProv;
         Button btnCheckAi, btnTestSaveAi, btnClearAi;
-        bool aiBusy;
+        bool aiBusy, loading, inReflow;
+        int lastAvail = -1, lastCtrlCount = -1;
+        string pendingProvider = "", pendingBaseUrl = "";
 
-        /// <summary>Rev0.9.5.2: co giãn theo DPI của màn hình đang hiện (xem DpiUtil).</summary>
-        protected override void WndProc(ref Message m)
+        public SettingsControl() : this(true, null, null) { }
+
+        public SettingsControl(bool embeddedMode, ToolTip sharedTip, Action onSavedCallback)
         {
-            if (DpiUtil.HandleDpiMessage(this, ref m)) return;
-            base.WndProc(ref m);
-        }
+            embedded = embeddedMode;
+            tip = sharedTip ?? new ToolTip { AutoPopDelay = 20000, InitialDelay = 400, ShowAlways = true };
+            onSaved = onSavedCallback;
+            Dock = DockStyle.Fill;
 
-        public SettingsForm()
-        {
-            Text = "Trợ lý Kỹ thuật - Cài đặt";
-            DpiUtil.ConfigureForm(this, 11f);
-            Shown += delegate { DpiUtil.SyncDpi(this); Log.W("Cài đặt hiện: " + DpiUtil.Describe(this)); };
-            Width = 600; Height = 820; MinimumSize = new Size(480, 520);
-            StartPosition = FormStartPosition.CenterScreen;
-            ShowInTaskbar = true;
-            tip.AutoPopDelay = 20000; tip.InitialDelay = 400; tip.ShowAlways = true;
+            scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            f = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
+            SuspendLayout();
+            scroll.SuspendLayout();
+            f.SuspendLayout();
+            try
+            {
+                if (embedded)
+                {
+                    var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 48, ColumnCount = 1, RowCount = 1, Padding = new Padding(8, 4, 8, 6) };
+                    bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                    var saveBtn = new Button { Text = "Lưu cài đặt", Dock = DockStyle.Fill, AccessibleName = "Lưu cài đặt" };
+                    saveBtn.Click += delegate { Save(); if (onSaved != null) onSaved(); };
+                    bottom.Controls.Add(saveBtn, 0, 0);
+                    Controls.Add(bottom);
+                }
 
-            var bottom = new TableLayoutPanel(); bottom.Dock = DockStyle.Bottom; bottom.Height = 56; bottom.ColumnCount = 2; bottom.RowCount = 1; bottom.Padding = new Padding(8);
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            var ok = new Button(); ok.Text = "Lưu và đóng"; ok.Dock = DockStyle.Fill; ok.AccessibleName = "Lưu và đóng"; ok.Click += delegate { Save(); DialogResult = DialogResult.OK; Close(); };
-            var cancel = new Button(); cancel.Text = "Hủy"; cancel.Dock = DockStyle.Fill; cancel.AccessibleName = "Hủy, không lưu thay đổi"; cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-            bottom.Controls.Add(ok, 0, 0); bottom.Controls.Add(cancel, 1, 0);
-            Controls.Add(bottom);
-            AcceptButton = ok; CancelButton = cancel;
-
-            var scroll = new Panel(); scroll.Dock = DockStyle.Fill; scroll.AutoScroll = true;
-            f = new FlowLayoutPanel(); f.FlowDirection = FlowDirection.TopDown; f.WrapContents = false; f.AutoSize = true; f.AutoSizeMode = AutoSizeMode.GrowAndShrink; f.Padding = new Padding(8);
-            scroll.Controls.Add(f); Controls.Add(scroll); scroll.BringToFront();
-            UiZoom.Attach(this, scroll, "settings", delegate { Reflow(scroll); });
-            scroll.Resize += delegate { Reflow(scroll); };
+                scroll.Controls.Add(f);
+                Controls.Add(scroll);
+                scroll.BringToFront();
+                scroll.Resize += delegate { Reflow(); };
 
             Head("Giao diện");
             cbLang = Combo("Ngôn ngữ giao diện (Interface language)", new Item[] { new Item("Tiếng Việt", "vi") { Raw = true }, new Item("English", "en") { Raw = true } },
@@ -74,9 +79,9 @@ namespace TroLyKyThuat
             Head("Dàn trang");
             cbPagePaper = Combo("Khổ giấy", new Item[] { new Item("A4 (21 × 29,7 cm)", "A4"), new Item("Letter (8.5 × 11 in)", "Letter"), new Item("A3 (29,7 × 42 cm)", "A3"), new Item("Legal (8.5 × 14 in)", "Legal") }, "Khổ giấy áp dụng khi bấm Chuẩn hóa dàn trang.");
             Lbl("Lề trang dọc (cm)");
-            var rPort = NumGrid(new string[] { "Trên", "Dưới", "Trái", "Phải" }, out tbPtTop, out tbPtBot, out tbPtLeft, out tbPtRight);
+            NumGrid(new string[] { "Trên", "Dưới", "Trái", "Phải" }, out tbPtTop, out tbPtBot, out tbPtLeft, out tbPtRight);
             Lbl("Lề trang ngang (cm)");
-            var rLand = NumGrid(new string[] { "Trên", "Dưới", "Trái", "Phải" }, out tbLnTop, out tbLnBot, out tbLnLeft, out tbLnRight);
+            NumGrid(new string[] { "Trên", "Dưới", "Trái", "Phải" }, out tbLnTop, out tbLnBot, out tbLnLeft, out tbLnRight);
             Lbl("Khoảng cách đầu và chân trang (cm)");
             NumPair("Header", out tbHdrDist, "Footer", out tbFtrDist);
             Lbl("Đoạn văn: cỡ chữ (pt)");
@@ -94,13 +99,31 @@ namespace TroLyKyThuat
             Head("Cửa sổ");
             chTop = Chk("Bảng điều khiển luôn ở trên cửa sổ khác", null);
             Head("AI trực tuyến");
-            Lbl("Khóa API (tự nhận dạng Anthropic Claude sk-ant-..., Google Gemini AIza..., OpenAI sk-...)");
-            tbKey = new TextBox(); tbKey.UseSystemPasswordChar = true; tbKey.Width = W - 20; tbKey.AccessibleName = "Khóa API";
-            tip.SetToolTip(tbKey, "Dán khóa API rồi bấm Kiểm tra để tải danh sách model khả dụng. Khóa được mã hóa DPAPI (chỉ tài khoản Windows này đọc được), không lưu trong mã nguồn.");
+            Lbl("Hồ sơ khóa đã lưu (chọn nhanh khi đổi dịch vụ hoặc bị quá tải)");
+            cbAiProfile = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = "Hồ sơ khóa đã lưu" };
+            tip.SetToolTip(cbAiProfile, "Lưu nhiều khóa API khác nhau. Khi một dịch vụ hết hạn mức hoặc quá tải, xổ xuống để chuyển ngay sang khóa khác.");
+            cbAiProfile.SelectedIndexChanged += delegate { OnProfilePicked(); };
+            f.Controls.Add(cbAiProfile);
+
+            Lbl("Nhà cung cấp (chọn trước khi dán khóa; để trống thì tự nhận dạng)");
+            cbAiProv = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = "Nhà cung cấp AI" };
+            tip.SetToolTip(cbAiProv, "Chọn đúng nhà cung cấp của khóa để Kiểm tra chỉ hỏi nhà cung cấp đó. Khóa của cổng trung gian (third party) thì chọn Cổng tùy chỉnh và nhập địa chỉ cổng.");
+            cbAiProv.Items.Add(new Item("(Tự nhận dạng theo khóa)", ""));
+            foreach (var pc in AiClient.ProviderChoices()) cbAiProv.Items.Add(new Item(pc.Value, pc.Key));
+            cbAiProv.SelectedIndex = 0;
+            cbAiProv.SelectedIndexChanged += delegate { OnProviderPicked(); };
+            f.Controls.Add(cbAiProv);
+            Lbl("Địa chỉ cổng (chỉ cho Cổng tùy chỉnh, ví dụ https://host/v1)");
+            tbAiBase = new TextBox { Width = W - 20, AccessibleName = "Địa chỉ cổng API", Enabled = false };
+            tip.SetToolTip(tbAiBase, "Địa chỉ gốc của cổng third party, thường kết thúc bằng /v1. Thiếu /v1 thì chương trình tự thử thêm.");
+            f.Controls.Add(tbAiBase);
+            Lbl("Khóa API (hoặc dán dạng url|key cho cổng tùy chỉnh)");
+            tbKey = new TextBox { UseSystemPasswordChar = true, Width = W - 20, AccessibleName = "Khóa API" };
+            tip.SetToolTip(tbKey, "Dán khóa API (hoặc địa_chỉ_API|khóa cho dịch vụ bất kỳ) rồi bấm Kiểm tra để tải danh sách model khả dụng. Khóa được mã hóa DPAPI theo tài khoản Windows này.");
             f.Controls.Add(tbKey);
             lblAiProv = Lbl("Nhà cung cấp: Chưa nhận dạng");
             Lbl("Model khả dụng (bấm Kiểm tra để nạp danh sách)");
-            cbAiModel = new ComboBox(); cbAiModel.DropDownStyle = ComboBoxStyle.DropDownList; cbAiModel.Width = W - 20; cbAiModel.AccessibleName = "Chọn model AI";
+            cbAiModel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = "Chọn model AI" };
             tip.SetToolTip(cbAiModel, "Bấm Kiểm tra trước để tải các model hỗ trợ từ nhà cung cấp.");
             f.Controls.Add(cbAiModel);
             Lbl("Tham số sinh văn bản: Temperature (0.0 – 2.0) / Số token tối đa (64 – 8192)");
@@ -112,56 +135,98 @@ namespace TroLyKyThuat
                 new Action[] { delegate { CheckKeyModels(); }, delegate { TestAndSaveKey(); }, delegate { ClearKey(); } });
             btnCheckAi = aiBtns[0]; btnTestSaveAi = aiBtns[1]; btnClearAi = aiBtns[2];
             Head("Trợ giúp");
-            var help = new TextBox(); help.Multiline = true; help.ReadOnly = true; help.ScrollBars = ScrollBars.Vertical; help.Height = 420; help.Width = W - 10;
-            help.Text = HelpText; help.Tag = "doc"; help.AccessibleName = "Hướng dẫn sử dụng"; help.BackColor = Color.White; help.TabStop = true; help.Select(0, 0);
+            var help = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Height = 420, Width = W - 10,
+                Text = HelpText, Tag = "doc", AccessibleName = "Hướng dẫn sử dụng", BackColor = Color.White, TabStop = true };
+            help.Select(0, 0);
             f.Controls.Add(help);
             BtnRow(new string[] { "Mở nhật ký" }, new Action[] { delegate { OpenLog(); } });
-            LoadToUi();
-            Reflow(scroll);
-            Lang.Apply(this, tip);   // Rev0.9.6: dịch theo ngôn ngữ đã chọn
+                DpiUtil.NoMnemonics(this);
+                ReloadFromSettings();
+            }
+            finally
+            {
+                f.ResumeLayout(false);
+                scroll.ResumeLayout(false);
+                ResumeLayout(false);
+            }
+            Reflow();
         }
 
-        void Reflow(Panel scroll)
+        public Panel ScrollPanel { get { return scroll; } }
+
+        public void Reflow()
         {
-            int avail = Math.Max(300, scroll.ClientSize.Width - f.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 10);
+            if (inReflow || scroll == null || f == null) return;
+            int avail = Math.Max(240, scroll.ClientSize.Width - f.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 10);
+            if (avail == lastAvail && f.Controls.Count == lastCtrlCount) return;
+            inReflow = true;
+            lastAvail = avail;
+            lastCtrlCount = f.Controls.Count;
             W = avail;
-            foreach (Control c in f.Controls)
+            int targetW = Math.Max(200, avail - 10);
+            f.SuspendLayout();
+            try
             {
-                if (c is Label || c is CheckBox) c.MaximumSize = new Size(avail, 0);
-                else if (c is TableLayoutPanel) c.Width = avail - 10;
-                else c.Width = avail - 10;
+                foreach (Control c in f.Controls)
+                {
+                    if (c is Label || c is CheckBox)
+                    {
+                        if (c.MaximumSize.Width != avail || c.MaximumSize.Height != 0) c.MaximumSize = new Size(avail, 0);
+                    }
+                    else
+                    {
+                        if (c.Width != targetW) c.Width = targetW;
+                    }
+                }
             }
+            finally
+            {
+                f.ResumeLayout(false);
+                inReflow = false;
+            }
+        }
+
+        public void ReloadFromSettings()
+        {
+            st = AppSettings.Load();
+            LoadToUi();
         }
 
         Label Lbl(string t)
         {
-            var l = new Label(); l.Text = t; l.AutoSize = true; l.MaximumSize = new Size(W, 0); l.Margin = new Padding(3, 10, 3, 2); f.Controls.Add(l); return l;
+            var l = new Label { Text = t, AutoSize = true, MaximumSize = new Size(W, 0), Margin = new Padding(3, 10, 3, 2) };
+            f.Controls.Add(l);
+            return l;
         }
         Label Head(string t) { Label l = Lbl(t); l.Font = new Font(Font, FontStyle.Bold); l.Margin = new Padding(3, 18, 3, 2); return l; }
         ComboBox Combo(string name, Item[] items, string tipText)
         {
             Lbl(name);
-            var c = new ComboBox(); c.DropDownStyle = ComboBoxStyle.DropDownList; c.Width = W - 20; c.Items.AddRange(items); c.SelectedIndex = 0; c.AccessibleName = name;
+            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = name };
+            c.Items.AddRange(items); c.SelectedIndex = 0;
             if (tipText != null) { tip.SetToolTip(c, tipText); c.AccessibleDescription = tipText; }
-            f.Controls.Add(c); return c;
+            f.Controls.Add(c);
+            return c;
         }
         CheckBox Chk(string t, string tipText)
         {
-            var c = new CheckBox(); c.Text = t; c.AutoSize = true; c.MaximumSize = new Size(W, 0); c.Margin = new Padding(3, 8, 3, 2); c.AccessibleName = t;
+            var c = new CheckBox { Text = t, AutoSize = true, MaximumSize = new Size(W, 0), Margin = new Padding(3, 8, 3, 2), AccessibleName = t };
             if (tipText != null) { tip.SetToolTip(c, tipText); c.AccessibleDescription = tipText; }
-            f.Controls.Add(c); return c;
+            f.Controls.Add(c);
+            return c;
         }
         void BtnRow(string[] texts, Action[] acts) { BtnRowRet(texts, acts); }
 
         Button[] BtnRowRet(string[] texts, Action[] acts)
         {
-            var t = new TableLayoutPanel(); t.ColumnCount = texts.Length; t.RowCount = 1; t.Height = 48; t.Width = W - 10; t.Margin = new Padding(3, 6, 3, 2);
+            var t = new TableLayoutPanel { ColumnCount = texts.Length, RowCount = 1, Height = 48, Width = W - 10, Margin = new Padding(3, 6, 3, 2) };
             for (int i = 0; i < texts.Length; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / texts.Length));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             var list = new Button[texts.Length];
             for (int i = 0; i < texts.Length; i++)
             {
-                var b = new Button(); b.Text = texts[i]; b.Dock = DockStyle.Fill; b.AccessibleName = texts[i]; Action a = acts[i]; b.Click += delegate { a(); };
+                var b = new Button { Text = texts[i], Dock = DockStyle.Fill, AccessibleName = texts[i] };
+                Action a = acts[i]; b.Click += delegate { a(); };
                 t.Controls.Add(b, i, 0);
                 list[i] = b;
             }
@@ -169,13 +234,9 @@ namespace TroLyKyThuat
             return list;
         }
 
-        // Rev0.9.5.6: các hàng "nhãn + ô nhập" dùng cột nhãn AutoSize và hàng AutoSize, nên không chồng chữ ở mọi mức thu phóng và DPI.
         TableLayoutPanel NumRow(params string[] labels)
         {
-            var g = new TableLayoutPanel();
-            g.ColumnCount = labels.Length * 2; g.RowCount = 1;
-            g.AutoSize = true; g.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            g.Width = W - 10; g.Margin = new Padding(3, 2, 3, 6);
+            var g = new TableLayoutPanel { ColumnCount = labels.Length * 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Width = W - 10, Margin = new Padding(3, 2, 3, 6) };
             for (int i = 0; i < labels.Length; i++)
             {
                 g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -220,41 +281,166 @@ namespace TroLyKyThuat
 
         void LoadToUi()
         {
-            UiUtil.Pick(cbNumStyle, st.NumStyle); UiUtil.Pick(cbNumDec, st.NumDec); UiUtil.Pick(cbCalcDec, st.CalcDec); UiUtil.Pick(cbCalcFmt, st.CalcFmtKind); UiUtil.Pick(cbSciDec, st.SciDec.ToString()); UiUtil.Pick(cbUnitNames, st.UnitNames);
-            UiUtil.Pick(cbLang, st.Language);
-            UiUtil.Pick(cbPagePaper, st.PagePaper);
-            tbPtTop.Text = FmtD(st.PgPortTop); tbPtBot.Text = FmtD(st.PgPortBot); tbPtLeft.Text = FmtD(st.PgPortLeft); tbPtRight.Text = FmtD(st.PgPortRight);
-            tbLnTop.Text = FmtD(st.PgLandTop); tbLnBot.Text = FmtD(st.PgLandBot); tbLnLeft.Text = FmtD(st.PgLandLeft); tbLnRight.Text = FmtD(st.PgLandRight);
-            tbHdrDist.Text = FmtD(st.PgHeaderDist); tbFtrDist.Text = FmtD(st.PgFooterDist);
-            tbSzTnr.Text = FmtD(st.ParaSizeTnr); tbSzArial.Text = FmtD(st.ParaSizeArial);
-            tbLineSp.Text = FmtD(st.ParaLineSpace); tbSpBef.Text = FmtD(st.ParaSpaceBefore); tbSpAft.Text = FmtD(st.ParaSpaceAfter);
-            tbFirstLine.Text = FmtD(st.ParaFirstLineCm); tbHanging.Text = FmtD(st.ParaHangingCm);
-            UiUtil.Pick(cbParaAlign, st.ParaAlign);
-            chDlg.Checked = st.ShowDialog;
-            chThou.Checked = st.NumThou; chAddDec.Checked = st.NumAddDecToInt; chTop.Checked = st.TopMost; chClear.Checked = st.ClearManual;
-            tbAiTemp.Text = FmtD(st.AiTemp);
-            tbAiMaxTok.Text = st.AiMaxTokens.ToString(CultureInfo.InvariantCulture);
-            PopulateModelList(st.ApiModel.Length > 0 ? new List<string> { st.ApiModel } : new List<string>(), st.ApiModel);
-            ShowKeyState();
+            loading = true;
+            try
+            {
+                UiUtil.Pick(cbNumStyle, st.NumStyle); UiUtil.Pick(cbNumDec, st.NumDec); UiUtil.Pick(cbCalcDec, st.CalcDec); UiUtil.Pick(cbCalcFmt, st.CalcFmtKind); UiUtil.Pick(cbSciDec, st.SciDec.ToString()); UiUtil.Pick(cbUnitNames, st.UnitNames);
+                UiUtil.Pick(cbLang, st.Language);
+                UiUtil.Pick(cbPagePaper, st.PagePaper);
+                tbPtTop.Text = FmtD(st.PgPortTop); tbPtBot.Text = FmtD(st.PgPortBot); tbPtLeft.Text = FmtD(st.PgPortLeft); tbPtRight.Text = FmtD(st.PgPortRight);
+                tbLnTop.Text = FmtD(st.PgLandTop); tbLnBot.Text = FmtD(st.PgLandBot); tbLnLeft.Text = FmtD(st.PgLandLeft); tbLnRight.Text = FmtD(st.PgLandRight);
+                tbHdrDist.Text = FmtD(st.PgHeaderDist); tbFtrDist.Text = FmtD(st.PgFooterDist);
+                tbSzTnr.Text = FmtD(st.ParaSizeTnr); tbSzArial.Text = FmtD(st.ParaSizeArial);
+                tbLineSp.Text = FmtD(st.ParaLineSpace); tbSpBef.Text = FmtD(st.ParaSpaceBefore); tbSpAft.Text = FmtD(st.ParaSpaceAfter);
+                tbFirstLine.Text = FmtD(st.ParaFirstLineCm); tbHanging.Text = FmtD(st.ParaHangingCm);
+                UiUtil.Pick(cbParaAlign, st.ParaAlign);
+                chDlg.Checked = st.ShowDialog;
+                chThou.Checked = st.NumThou; chAddDec.Checked = st.NumAddDecToInt; chTop.Checked = st.TopMost; chClear.Checked = st.ClearManual;
+                tbAiTemp.Text = FmtD(st.AiTemp);
+                tbAiMaxTok.Text = st.AiMaxTokens.ToString(CultureInfo.InvariantCulture);
+                pendingProvider = st.ApiProvider ?? "";
+                pendingBaseUrl = st.ApiBaseUrl ?? "";
+                PopulateProfileList();
+                SetProvCombo(st.ApiProvider ?? "", st.ApiBaseUrl ?? "");
+                PopulateModelList(st.ApiModel.Length > 0 ? new List<string> { st.ApiModel } : new List<string>(), st.ApiModel);
+                ShowKeyState();
+            }
+            finally { loading = false; }
+        }
+
+        void PopulateProfileList()
+        {
+            cbAiProfile.BeginUpdate();
+            try
+            {
+                cbAiProfile.Items.Clear();
+                var profiles = ApiProfiles.Load(st);
+                foreach (var p in profiles)
+                    cbAiProfile.Items.Add(new Item(p.Label, p.Id) { Raw = true });
+                cbAiProfile.Items.Add(new Item("Nhập khóa API mới...", "__new__"));
+                if (profiles.Count > 0)
+                {
+                    if (!string.IsNullOrEmpty(st.ApiProfileId)) UiUtil.Pick(cbAiProfile, st.ApiProfileId);
+                    if (cbAiProfile.SelectedIndex < 0) cbAiProfile.SelectedIndex = 0;
+                }
+                else
+                {
+                    cbAiProfile.SelectedIndex = 0;
+                }
+            }
+            finally { cbAiProfile.EndUpdate(); }
+        }
+
+        string SelectedProvider()
+        {
+            Item it = cbAiProv.SelectedItem as Item;
+            return it == null ? "" : (it.Value ?? "");
+        }
+
+        /// <summary>Đặt ô nhà cung cấp/địa chỉ cổng theo hồ sơ (không kích hoạt việc gì nặng).</summary>
+        void SetProvCombo(string prov, string baseUrl)
+        {
+            bool prev = loading;
+            loading = true;
+            try
+            {
+                cbAiProv.SelectedIndex = 0;
+                if (!string.IsNullOrEmpty(prov)) UiUtil.Pick(cbAiProv, prov);
+                tbAiBase.Text = (prov == "openai-compat") ? (baseUrl ?? "") : "";
+                tbAiBase.Enabled = SelectedProvider() == "openai-compat";
+            }
+            finally { loading = prev; }
+        }
+
+        void OnProviderPicked()
+        {
+            if (loading || Lang.IsRefreshing) return;
+            tbAiBase.Enabled = SelectedProvider() == "openai-compat";
+            if (!tbAiBase.Enabled) tbAiBase.Text = "";
+            // đổi nhà cung cấp thì danh sách model cũ không còn đúng
+            cbAiModel.Items.Clear();
+            pendingProvider = ""; pendingBaseUrl = "";
+            string sp = SelectedProvider();
+            lblAiProv.Text = Lang.Msg("Nhà cung cấp: " + (sp.Length > 0 ? AiClient.ProviderDisplayName(sp) : "Chưa nhận dạng"));
+        }
+
+        void OnProfilePicked()
+        {
+            if (loading || aiBusy || Lang.IsRefreshing) return;
+            Item it = cbAiProfile.SelectedItem as Item;
+            if (it == null) return;
+            if (it.Value == "__new__")
+            {
+                tbKey.Text = "";
+                cbAiModel.Items.Clear();
+                pendingProvider = "";
+                pendingBaseUrl = "";
+                SetProvCombo("", "");
+                lblAiProv.Text = Lang.Msg("Nhà cung cấp: Chưa nhận dạng");
+                lblKey.Text = Lang.Msg("Dán khóa API mới ở trên rồi bấm Kiểm tra.");
+                return;
+            }
+            if (string.Equals(it.Value, st.ApiProfileId, StringComparison.Ordinal)) return;
+            AppSettings s = AppSettings.Load();
+            if (ApiProfiles.Select(s, it.Value))
+            {
+                s.Save();
+                st = s;
+                tbKey.Text = "";
+                pendingProvider = st.ApiProvider ?? "";
+                pendingBaseUrl = st.ApiBaseUrl ?? "";
+                SetProvCombo(st.ApiProvider ?? "", st.ApiBaseUrl ?? "");
+                PopulateModelList(st.ApiModel.Length > 0 ? new List<string> { st.ApiModel } : new List<string>(), st.ApiModel);
+                ShowKeyState();
+                if (onSaved != null) onSaved();
+            }
         }
 
         void PopulateModelList(List<string> models, string prefer)
         {
-            cbAiModel.Items.Clear();
-            foreach (string m in models)
-                if (!string.IsNullOrEmpty(m)) cbAiModel.Items.Add(new Item(m, m));
-            if (cbAiModel.Items.Count > 0)
+            cbAiModel.BeginUpdate();
+            try
             {
-                if (!string.IsNullOrEmpty(prefer)) UiUtil.Pick(cbAiModel, prefer);
-                if (cbAiModel.SelectedIndex < 0) cbAiModel.SelectedIndex = 0;
+                cbAiModel.Items.Clear();
+                foreach (string m in models)
+                    if (!string.IsNullOrEmpty(m)) cbAiModel.Items.Add(new Item(m, m) { Raw = true });
+                if (cbAiModel.Items.Count > 0)
+                {
+                    if (!string.IsNullOrEmpty(prefer)) UiUtil.Pick(cbAiModel, prefer);
+                    if (cbAiModel.SelectedIndex < 0) cbAiModel.SelectedIndex = 0;
+                }
             }
+            finally { cbAiModel.EndUpdate(); }
         }
 
-        string ResolveEffectiveKey()
+        string ResolveEffectiveKey(out string hintProv, out string hintBase)
         {
+            hintProv = "";
+            hintBase = "";
             string typed = (tbKey.Text ?? "").Trim();
-            if (typed.Length > 0) return typed;
-            return Secret.Unprotect(st.ApiKeyEnc);
+            string selProv = SelectedProvider();
+            string typedBase = AiClient.NormalizeBaseUrl((tbAiBase.Text ?? "").Trim());
+            if (typed.Length > 0)
+            {
+                string ck, cb;
+                AiClient.ParseKeyInput(typed, out ck, out cb);
+                if (cb.Length > 0) { hintProv = "openai-compat"; hintBase = cb; return typed; }
+                // Rev0.9.6.6: nhà cung cấp đã chọn tay thì dùng đúng nhà cung cấp đó
+                if (selProv.Length > 0) { hintProv = selProv; hintBase = selProv == "openai-compat" ? typedBase : ""; }
+                return ck;
+            }
+            Item selProf = cbAiProfile.SelectedItem as Item;
+            if (selProf != null && selProf.Value == "__new__")
+            {
+                // cổng nội bộ không cần khóa (Ollama/LM Studio): chỉ cần địa chỉ
+                if (selProv == "openai-compat" && typedBase.Length > 0) { hintProv = selProv; hintBase = typedBase; return typedBase; }
+                return "";
+            }
+            hintProv = pendingProvider.Length > 0 ? pendingProvider : (st.ApiProvider ?? "");
+            hintBase = pendingBaseUrl.Length > 0 ? pendingBaseUrl : (st.ApiBaseUrl ?? "");
+            string savedKey = Secret.Unprotect(st.ApiKeyEnc);
+            if (!string.IsNullOrEmpty(savedKey)) return savedKey;
+            return hintBase;
         }
 
         bool TryReadAiParams(out double temp, out int maxTok, out string err)
@@ -276,8 +462,8 @@ namespace TroLyKyThuat
             return AiClient.ValidateParams(temp, maxTok, out err);
         }
 
-        /// <summary>Ghi các thông số của cửa sổ này lên tệp mới nhất (không đụng thông số của Ribbon và bảng điều khiển).</summary>
-        void Save()
+        /// <summary>Ghi các thông số của cửa sổ này lên tệp mới nhất.</summary>
+        public void Save()
         {
             AppSettings s = AppSettings.Load();
             s.NumStyle = UiUtil.Val(cbNumStyle); s.NumDec = UiUtil.Val(cbNumDec); s.CalcDec = UiUtil.Val(cbCalcDec); s.CalcFmtKind = UiUtil.Val(cbCalcFmt);
@@ -297,11 +483,12 @@ namespace TroLyKyThuat
             s.ParaAlign = UiUtil.Val(cbParaAlign);
             s.AiTemp = ParseD(tbAiTemp, s.AiTemp, 0.0, 2.0);
             s.AiMaxTokens = (int)Math.Round(ParseD(tbAiMaxTok, s.AiMaxTokens, 64, 8192));
-            if (cbAiModel.SelectedItem is Item) s.ApiModel = ((Item)cbAiModel.SelectedItem).Value;
+            if (cbAiModel.SelectedItem is Item && !(cbAiProfile.SelectedItem is Item && ((Item)cbAiProfile.SelectedItem).Value == "__new__"))
+                s.ApiModel = ((Item)cbAiModel.SelectedItem).Value;
             s.ShowDialog = chDlg.Checked;
             s.NumThou = chThou.Checked; s.NumAddDecToInt = chAddDec.Checked; s.TopMost = chTop.Checked; s.ClearManual = chClear.Checked;
             s.Save(); st = s;
-            Lang.Set(s.Language);   // Rev0.9.6: đổi ngôn ngữ giao diện ngay (Ribbon và bảng điều khiển)
+            Lang.Set(s.Language);
         }
 
         void SetAiBusy(bool busy)
@@ -310,38 +497,41 @@ namespace TroLyKyThuat
             btnCheckAi.Enabled = !busy;
             btnTestSaveAi.Enabled = !busy;
             btnClearAi.Enabled = !busy;
+            cbAiProfile.Enabled = !busy;
         }
 
         void ShowKeyState()
         {
             string k = Secret.Unprotect(st.ApiKeyEnc);
             string prov = !string.IsNullOrEmpty(st.ApiProvider) ? st.ApiProvider : AiClient.DetectProvider(k);
-            lblAiProv.Text = "Nhà cung cấp: " + AiClient.ProviderDisplayName(prov);
-            if (st.ApiKeyEnc.Length == 0)
-                lblKey.Text = "Chưa lưu khóa API.";
+            lblAiProv.Text = Lang.Msg("Nhà cung cấp: " + AiClient.ProviderDisplayName(prov));
+            if (st.ApiKeyEnc.Length == 0 && string.IsNullOrEmpty(st.ApiBaseUrl))
+                lblKey.Text = Lang.Msg("Chưa lưu khóa API.");
             else if (k.Length > 0)
-                lblKey.Text = "Đã lưu khóa " + Secret.Mask(k) + (st.ApiModel.Length > 0 ? (" | Model: " + st.ApiModel) : " (chưa chọn model)");
+                lblKey.Text = Lang.Msg("Đã lưu khóa " + Secret.Mask(k) + (st.ApiModel.Length > 0 ? (" | Model: " + st.ApiModel) : " (chưa chọn model)"));
+            else if (!string.IsNullOrEmpty(st.ApiBaseUrl))
+                lblKey.Text = Lang.Msg("Đã lưu kết nối " + st.ApiBaseUrl + (st.ApiModel.Length > 0 ? (" | Model: " + st.ApiModel) : ""));
             else
-                lblKey.Text = "Khóa đã lưu không giải mã được trên máy này, hãy nhập lại.";
+                lblKey.Text = Lang.Msg("Khóa đã lưu không giải mã được trên máy này, hãy nhập lại.");
         }
 
         void CheckKeyModels()
         {
             if (aiBusy) return;
-            string k = ResolveEffectiveKey();
-            if (string.IsNullOrWhiteSpace(k)) { lblKey.Text = "Hãy dán khóa API trước khi bấm Kiểm tra."; return; }
-            string detected = AiClient.DetectProvider(k);
-            lblAiProv.Text = "Nhà cung cấp: " + AiClient.ProviderDisplayName(detected);
-            if (string.IsNullOrEmpty(detected))
-            {
-                lblKey.Text = "Không nhận dạng được nhà cung cấp từ khóa (cần sk-ant-..., AIza..., hoặc sk-...).";
-                return;
-            }
+            string hintP, hintB;
+            string k = ResolveEffectiveKey(out hintP, out hintB);
+            if (string.IsNullOrWhiteSpace(k)) { lblKey.Text = Lang.Msg("Hãy dán khóa API trước khi bấm Kiểm tra."); return; }
+            // Rev0.9.6.6: đã chọn nhà cung cấp trong ô chọn (khóa mới nhập) thì dò đúng nhà cung cấp đó, không đoán
+            bool chosen = SelectedProvider().Length > 0 && (!string.IsNullOrWhiteSpace(tbKey.Text ?? "") || SelectedProvider() == "openai-compat");
+            string detected = hintP.Length > 0 ? hintP : AiClient.DetectProvider(k);
+            lblAiProv.Text = Lang.Msg("Nhà cung cấp: " + AiClient.ProviderDisplayName(detected));
             SetAiBusy(true);
-            lblKey.Text = "Đang kết nối " + AiClient.ProviderDisplayName(detected) + " để tải danh sách model...";
+            lblKey.Text = string.IsNullOrEmpty(detected)
+                ? Lang.Msg("Đang dò nhà cung cấp và tải danh sách model...")
+                : Lang.Msg("Đang kết nối " + AiClient.ProviderDisplayName(detected) + " để tải danh sách model...");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                AiModelListResult res = AiClient.ListModels(k);
+                AiModelListResult res = chosen ? AiClient.ListModelsForProvider(k, hintP, hintB) : AiClient.ListModels(k, hintP, hintB);
                 try
                 {
                     if (!IsDisposed && IsHandleCreated)
@@ -351,13 +541,15 @@ namespace TroLyKyThuat
                             SetAiBusy(false);
                             if (res.Ok)
                             {
+                                pendingProvider = res.Provider;
+                                pendingBaseUrl = res.BaseUrl;
                                 PopulateModelList(res.Models, st.ApiModel);
-                                lblAiProv.Text = "Nhà cung cấp: " + AiClient.ProviderDisplayName(res.Provider);
-                                lblKey.Text = "Tìm thấy " + res.Models.Count + " model khả dụng. Hãy chọn model rồi bấm Kiểm tra & Lưu.";
+                                lblAiProv.Text = Lang.Msg("Nhà cung cấp: " + AiClient.ProviderDisplayName(res.Provider));
+                                lblKey.Text = Lang.Msg("Tìm thấy " + res.Models.Count + " model khả dụng. Hãy chọn model rồi bấm Kiểm tra & Lưu.");
                             }
                             else
                             {
-                                lblKey.Text = "Kiểm tra thất bại: " + res.Error;
+                                lblKey.Text = Lang.Msg("Kiểm tra thất bại: " + res.Error);
                             }
                         }));
                     }
@@ -369,22 +561,24 @@ namespace TroLyKyThuat
         void TestAndSaveKey()
         {
             if (aiBusy) return;
-            string k = ResolveEffectiveKey();
-            if (string.IsNullOrWhiteSpace(k)) { lblKey.Text = "Chưa có khóa API để kiểm tra và lưu."; return; }
-            string prov = AiClient.DetectProvider(k);
-            if (string.IsNullOrEmpty(prov)) { lblKey.Text = "Định dạng khóa không hợp lệ (hỗ trợ sk-ant-..., AIza..., sk-...)."; return; }
+            string hintP, hintB;
+            string k = ResolveEffectiveKey(out hintP, out hintB);
+            if (string.IsNullOrWhiteSpace(k)) { lblKey.Text = Lang.Msg("Chưa có khóa API để kiểm tra và lưu."); return; }
             Item selModel = cbAiModel.SelectedItem as Item;
             string model = selModel != null ? selModel.Value : "";
-            if (string.IsNullOrWhiteSpace(model)) { lblKey.Text = "Chưa có model nào được chọn. Hãy bấm Kiểm tra để tải danh sách model trước."; return; }
+            if (string.IsNullOrWhiteSpace(model)) { lblKey.Text = Lang.Msg("Chưa có model nào được chọn. Hãy bấm Kiểm tra để tải danh sách model trước."); return; }
+            string effBase;
+            string prov = AiClient.ResolveProviderAndBase(k, hintP, hintB, model, out effBase);
+            if (string.IsNullOrEmpty(prov)) { lblKey.Text = Lang.Msg("Chưa xác định được nhà cung cấp của khóa. Hãy bấm Kiểm tra trước."); return; }
 
             double temp; int maxTok; string pErr;
-            if (!TryReadAiParams(out temp, out maxTok, out pErr)) { lblKey.Text = pErr; return; }
+            if (!TryReadAiParams(out temp, out maxTok, out pErr)) { lblKey.Text = Lang.Msg(pErr); return; }
 
             SetAiBusy(true);
-            lblKey.Text = "Đang thử gọi model \"" + model + "\"...";
+            lblKey.Text = Lang.Msg("Đang thử gọi model \"" + model + "\"...");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                AiChatResult res = AiClient.TestConnection(k, model, temp, maxTok);
+                AiChatResult res = AiClient.TestConnection(k, prov, effBase, model, temp, maxTok);
                 try
                 {
                     if (!IsDisposed && IsHandleCreated)
@@ -396,22 +590,27 @@ namespace TroLyKyThuat
                             {
                                 try
                                 {
+                                    string cleanKey, customBase;
+                                    AiClient.ParseKeyInput(k, out cleanKey, out customBase);
                                     AppSettings s = AppSettings.Load();
-                                    s.ApiProvider = res.Provider;
-                                    s.ApiModel = model;
-                                    s.ApiKeyEnc = Secret.Protect(k);
                                     s.AiTemp = temp;
                                     s.AiMaxTokens = maxTok;
+                                    ApiProfiles.Upsert(s, res.Provider, res.BaseUrl, model, cleanKey);
                                     s.Save(); st = s;
+                                    pendingProvider = st.ApiProvider;
+                                    pendingBaseUrl = st.ApiBaseUrl;
                                     tbKey.Text = "";
+                                    loading = true;
+                                    try { PopulateProfileList(); } finally { loading = false; }
                                     ShowKeyState();
-                                    lblKey.Text = "Kết nối thành công và đã lưu an toàn (" + AiClient.ProviderDisplayName(res.Provider) + " / " + model + ").";
+                                    lblKey.Text = Lang.Msg("Kết nối thành công và đã lưu an toàn (" + AiClient.ProviderDisplayName(res.Provider) + " / " + model + ").");
+                                    if (onSaved != null) onSaved();
                                 }
-                                catch (Exception ex) { lblKey.Text = "Gọi model OK nhưng không lưu được khóa: " + ex.Message; }
+                                catch (Exception ex) { lblKey.Text = Lang.Msg("Gọi model OK nhưng không lưu được khóa: " + ex.Message); }
                             }
                             else
                             {
-                                lblKey.Text = "Thử nghiệm model thất bại: " + res.Error;
+                                lblKey.Text = Lang.Msg("Thử nghiệm model thất bại: " + res.Error);
                             }
                         }));
                     }
@@ -423,21 +622,35 @@ namespace TroLyKyThuat
         void ClearKey()
         {
             AppSettings s = AppSettings.Load();
-            s.ApiKeyEnc = ""; s.ApiProvider = ""; s.ApiModel = "";
+            Item sel = cbAiProfile.SelectedItem as Item;
+            if (sel != null && sel.Value != "__new__")
+                ApiProfiles.Delete(s, sel.Value);
+            else
+                ApiProfiles.Delete(s, s.ApiProfileId);
             s.Save(); st = s;
             tbKey.Text = ""; cbAiModel.Items.Clear();
+            pendingProvider = st.ApiProvider ?? "";
+            pendingBaseUrl = st.ApiBaseUrl ?? "";
+            loading = true;
+            try
+            {
+                PopulateProfileList();
+                PopulateModelList(st.ApiModel.Length > 0 ? new List<string> { st.ApiModel } : new List<string>(), st.ApiModel);
+            }
+            finally { loading = false; }
             ShowKeyState();
+            if (onSaved != null) onSaved();
         }
 
         void OpenLog()
         {
             try { string d = Path.Combine(Path.GetTempPath(), "TroLyKyThuat"); Directory.CreateDirectory(d); Process.Start("explorer.exe", d); }
-            catch (Exception ex) { lblKey.Text = "Không mở được thư mục nhật ký: " + ex.Message; }
+            catch (Exception ex) { lblKey.Text = Lang.Msg("Không mở được thư mục nhật ký: " + ex.Message); }
         }
 
         const string HelpText =
 "HƯỚNG DẪN NHANH\r\n" +
-"Mọi lệnh nằm trên Ribbon, ba thẻ Công cụ, My table và Chuẩn hóa. Bảng điều khiển (nút Bảng điều khiển) dùng để rà soát và soạn phương trình. Nút Ngôn ngữ đổi giữa tiếng Việt và English.\r\n\r\n" +
+"Mọi lệnh nằm trên Ribbon, ba thẻ Công cụ, My table và Chuẩn hóa. Bảng điều khiển và Cài đặt gắn gọn trong một TaskPane bên cạnh tài liệu Word. Nút Ngôn ngữ ở thẻ Chuẩn hóa đổi giữa tiếng Việt và English.\r\n\r\n" +
 "BẢNG\r\n" +
 "Mọi bảng, Bảng này: áp dụng master style. Chỉ ghi thuộc tính đang khác nên bảng đã đúng thì chạy gần như tức thì. Một lần Ctrl+Z hoàn tác cả lần áp dụng. Bảng này chỉ đổi bảng đang chọn (không đổi các bảng khác, kể cả màu nền dòng tiêu đề); Mọi bảng đổi tất cả.\r\n" +
 "Lặp tiêu đề: bật hoặc tắt lặp dòng tiêu đề ở mỗi trang (kèm không ngắt hàng giữa hai trang) cho mọi bảng nằm trong phần đang chọn: con trỏ trong một bảng thì bảng đó, bôi đen qua nhiều bảng thì tất cả. Mũi tên bên dưới: bật hoặc tắt cho mọi bảng.\r\n" +
@@ -463,11 +676,51 @@ namespace TroLyKyThuat
 "Kiểu chỉ số: bôi đen công thức hoặc cả đoạn rồi bấm: đổi luân phiên giữa Equation và font thường có chỉ số trên, dưới. Bấm lần nữa để quay lại.\r\n" +
 "Phương trình: gõ phương trình, tự nhận hóa học hay toán. Chọn Phân số đứng để tử trên, mẫu dưới. Sau khi chèn, con trỏ quay lại Word.\r\n" +
 "Gõ nhanh: H2O, SO4^2-, Fe^3+, x^2, t_{req}, P_CO2, \\Delta G, \\alpha, sqrt(x), (a+b)/c, \\frac{a}{b}.\r\n\r\n" +
-"NGÔN NGỮ, ĐỒNG NGHĨA & AI TRỰC TUYẾN (Rev0.9.3)\r\n" +
-
-"Gợi ý từ: hiển thị danh sách từ đồng nghĩa (hơn 100 từ Việt + 100 từ Anh, tham chiếu chéo theo nhóm); nhấp đúp để thay thế giữ nguyên định dạng ký tự.\r\n" +
-"AI trực tuyến: dán khóa API trong Cài đặt -> bấm Kiểm tra để tự nhận dạng nhà cung cấp và tải model -> chọn model, chỉnh Temperature / Max tokens -> bấm Kiểm tra & Lưu (mã hóa DPAPI theo người dùng Windows). Trong thẻ Công cụ AI, chọn Viết lại / Dịch cho đoạn bôi đen tối đa 500 từ hoặc Văn phong / Ngữ pháp để quét phần bôi đen hay toàn bộ nội dung chính. Gợi ý từ đồng nghĩa và Tra thuật ngữ cũng dùng model đã chọn. Tổng token phiên hiển thị ở chân bảng điều khiển và tự reset khi khởi động lại Word.\r\n\r\n" +
+"AI TRỰC TUYẾN & HỒ SƠ NHIỀU KHÓA (Rev0.9.6.3)\r\n" +
+"Dán khóa API (Gemini, Nvidia NIM, Groq, OpenRouter, Cerebras, Mistral, DeepSeek, Claude, OpenAI, DeepL, hoặc dạng https://host/v1|khóa) -> bấm Kiểm tra -> chọn model -> bấm Kiểm tra & Lưu. Bạn có thể lưu nhiều khóa cùng lúc và đổi nhanh ở mục Hồ sơ khóa hoặc ngay trên thẻ Công cụ AI khi một khóa bị quá tải. Khóa DeepL dùng được cho chức năng Dịch thuật. Ngoài Thuật ngữ, Văn phong, Ngữ pháp, Viết lại và Dịch thuật, mục Hỏi AI cho phép đặt câu hỏi hoặc yêu cầu tự do bằng ngôn ngữ tự nhiên.\r\n\r\n" +
 "KHI CÓ SỰ CỐ\r\n" +
 "Nhật ký nằm ở %TEMP%\\TroLyKyThuat\\log.txt. Chụp màn hình thông báo lỗi và gửi lại.";
+    }
+
+    public sealed class SettingsForm : Form
+    {
+        readonly ToolTip tip = new ToolTip();
+        readonly SettingsControl ctrl;
+
+        /// <summary>Rev0.9.5.2: co giãn theo DPI của màn hình đang hiện (xem DpiUtil).</summary>
+        protected override void WndProc(ref Message m)
+        {
+            if (DpiUtil.HandleDpiMessage(this, ref m)) return;
+            base.WndProc(ref m);
+        }
+
+        public SettingsForm()
+        {
+            Text = "Trợ lý Kỹ thuật - Cài đặt";
+            DpiUtil.ConfigureForm(this, 11f);
+            Shown += delegate { DpiUtil.SyncDpi(this); Log.W("Cài đặt hiện: " + DpiUtil.Describe(this)); };
+            Width = 600; Height = 820; MinimumSize = new Size(480, 520);
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = true;
+            tip.AutoPopDelay = 20000; tip.InitialDelay = 400; tip.ShowAlways = true;
+
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 56, ColumnCount = 2, RowCount = 1, Padding = new Padding(8) };
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            var ok = new Button { Text = "Lưu và đóng", Dock = DockStyle.Fill, AccessibleName = "Lưu và đóng" };
+            ok.Click += delegate { ctrl.Save(); DialogResult = DialogResult.OK; Close(); };
+            var cancel = new Button { Text = "Hủy", Dock = DockStyle.Fill, AccessibleName = "Hủy, không lưu thay đổi" };
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            bottom.Controls.Add(ok, 0, 0); bottom.Controls.Add(cancel, 1, 0);
+            Controls.Add(bottom);
+            AcceptButton = ok; CancelButton = cancel;
+
+            ctrl = new SettingsControl(false, tip, null);
+            Controls.Add(ctrl);
+            ctrl.BringToFront();
+            UiZoom.Attach(this, ctrl, "settings", delegate { ctrl.Reflow(); });
+            Resize += delegate { ctrl.Reflow(); };
+            Lang.Apply(this, tip);
+        }
     }
 }

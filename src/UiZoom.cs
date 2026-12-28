@@ -9,14 +9,17 @@ namespace TroLyKyThuat
     {
         const int Minimum = 50, Maximum = 130, Step = 10, Default = 100;
 
-        internal static void Attach(Form form, Control content, string key, Action reflow)
+        internal static void Attach(Control host, Control content, string key, Action reflow)
         {
-            AttachWithFile(form, content, Path.Combine(AppSettings.Dir, "zoom-" + key + ".txt"), reflow);
+            AttachWithFile(host, content, Path.Combine(AppSettings.Dir, "zoom-" + key + ".txt"), reflow);
         }
 
-        internal static void AttachWithFile(Form form, Control content, string path, Action reflow)
+        internal static void AttachWithFile(Control host, Control content, string path, Action reflow)
         {
-            DpiUtil.NoMnemonics(form); form.HandleCreated += delegate { DpiUtil.NoMnemonics(form); }; form.Shown += delegate { DpiUtil.NoMnemonics(form); };
+            DpiUtil.NoMnemonics(host);
+            host.HandleCreated += delegate { DpiUtil.NoMnemonics(host); };
+            Form form = host as Form;
+            if (form != null) form.Shown += delegate { DpiUtil.NoMnemonics(host); };
             int percent = Load(path);
             var bar = new FlowLayoutPanel
             {
@@ -40,7 +43,7 @@ namespace TroLyKyThuat
             group.Controls.Add(label, 1, 0);
             group.Controls.Add(plus, 2, 0);
             bar.Controls.Add(group);
-            form.Controls.Add(bar);
+            host.Controls.Add(bar);
             content.BringToFront();
 
             Action update = delegate
@@ -53,7 +56,7 @@ namespace TroLyKyThuat
             {
                 int next = Math.Max(Minimum, Math.Min(Maximum, percent + delta));
                 if (next == percent) return;
-                DpiUtil.SetZoom(form, next, reflow);
+                DpiUtil.SetZoom(host, next, reflow);
                 percent = next;
                 update();
                 try
@@ -66,7 +69,22 @@ namespace TroLyKyThuat
             };
             plus.Click += delegate { change(Step); };
             minus.Click += delegate { change(-Step); };
-            form.Shown += delegate { DpiUtil.SetZoom(form, percent, reflow); };
+            if (form != null)
+            {
+                form.Shown += delegate { DpiUtil.SetZoom(host, percent, reflow); };
+            }
+            else
+            {
+                bool zoomApplied = false;
+                host.VisibleChanged += delegate
+                {
+                    if (!zoomApplied && host.Visible)
+                    {
+                        zoomApplied = true;
+                        DpiUtil.SetZoom(host, percent, reflow);
+                    }
+                };
+            }
             update();
         }
 

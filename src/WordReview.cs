@@ -87,6 +87,7 @@ namespace TroLyKyThuat
             }
 
             int paras = 0, unlocated = 0, already = 0;
+            Func<string> docLang = DocLanguageOnce();
             Fast(delegate
             {
                 foreach (dynamic p in (IEnumerable)scope.Paragraphs)
@@ -106,6 +107,7 @@ namespace TroLyKyThuat
                             try { ctx.Heading = (int)p.OutlineLevel < 10; } catch { }
                             if (ctx.InTable) ctx.NumericCell = NumericCellRe.IsMatch(CsvUtil.CellText(text));
                             ctx.Language = (left, right) => LanguageAt((object)doc, ps + left, ps + right);
+                            ctx.Wider = WiderLanguage((object)pr, ctx.InTable, docLang);
                         }
                         return ctx;
                     };
@@ -334,6 +336,43 @@ namespace TroLyKyThuat
 
         /// <summary>Hai mục có cùng dạng không. Số (kể cả số đánh số mục, số hiệu bảng, hình): khác chữ số vẫn cùng dạng nếu cùng loại, cùng mức, cùng cách sửa đề xuất.
         /// Các loại khác: phải cùng chữ gốc.</summary>
+        /// <summary>Rev0.9.6.1: ngôn ngữ chủ đạo của cả tài liệu (đếm trên tối đa 200.000 ký tự đầu), chỉ đọc một lần cho mỗi lượt quét và chỉ khi cần.</summary>
+        Func<string> DocLanguageOnce()
+        {
+            string cached = null;
+            object d = doc;
+            return delegate
+            {
+                if (cached == null)
+                {
+                    string all = "";
+                    try { all = (string)((dynamic)d).Content.Text ?? ""; } catch { }
+                    if (all.Length > 200000) all = all.Substring(0, 200000);
+                    cached = Detector.TextLanguage(all);
+                }
+                return cached;
+            };
+        }
+
+        /// <summary>Rev0.9.6.1: ngôn ngữ của vùng rộng quanh đoạn: trong bảng thì xét chữ cả hàng (ví dụ "Tổng cộng toàn cầu | 100,0 %"), chưa rõ thì xét cả tài liệu.</summary>
+        static Func<string> WiderLanguage(object paragraphRange, bool inTable, Func<string> docLang)
+        {
+            return delegate
+            {
+                if (inTable)
+                {
+                    try
+                    {
+                        string row = (string)((dynamic)paragraphRange).Rows.Item(1).Range.Text;
+                        string rl = Detector.TextLanguage(row);
+                        if (rl.Length > 0) return rl;
+                    }
+                    catch { }
+                }
+                return docLang != null ? docLang() : "";
+            };
+        }
+
         static string LanguageAt(object document, int start, int end)
         {
             try
@@ -624,6 +663,7 @@ namespace TroLyKyThuat
             var o = new ReviewOpts();
             o.NumStyle = st.RvNumStyle; o.NumDec = st.NumDec; o.NumThou = st.NumThou; o.NumAddDec = st.NumAddDecToInt;
             int ok = 0, fb = 0, already = 0; string firstErr = ""; var shown = new List<string>();
+            Func<string> docLangQ = DocLanguageOnce();
             WordTables.Fast((object)app, "Chuẩn hóa: sửa nhanh", delegate
             {
                 var todo = new List<Item>();
@@ -638,6 +678,7 @@ namespace TroLyKyThuat
                     try { heading = (int)p.OutlineLevel < 10; } catch { }
                     var ctx = new NumCtx { InTable = inTable, Heading = heading,
                         Language = (left, right) => LanguageAt((object)doc, ps + left, ps + right) };
+                    ctx.Wider = WiderLanguage((object)pr, inTable, docLangQ);
                     if (inTable) ctx.NumericCell = NumericCellRe.IsMatch(CsvUtil.CellText(text));
                     List<Hit> hits = Detector.Detect(text, o, delegate { return ctx; });
                     string core = text.TrimEnd('\r', '\n', '\a', ' ');

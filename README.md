@@ -10,9 +10,9 @@ Add-in cho Microsoft Word dành cho người viết báo cáo kỹ thuật: dàn
 
 Add-in thêm ba thẻ vào Ribbon của Word:
 
-- **Công cụ:** gom các lệnh Word hay dùng (chữ, đoạn văn, trang, chèn, ảnh, bảng) vào một thẻ xếp gọn, kèm các nút chuẩn hóa của add-in và nút đổi ngôn ngữ.
+- **Công cụ:** gom các lệnh Word hay dùng (chữ, đoạn văn, trang, chèn, ảnh, bảng — gồm chọn màu/độ dày viền bảng và danh sách thả xuống Bullet/Numbering) vào một thẻ xếp gọn, kèm các nút chuẩn hóa của add-in. Nút đổi ngôn ngữ (**VI | EN**) nằm ở thẻ Chuẩn hóa và trong Cài đặt.
 - **My table:** áp một kiểu bảng thống nhất cho mọi bảng (tiêu đề, viền, tô xen kẽ, font, cỡ chữ, căn ô), thêm hoặc xóa hàng và cột, tính Tổng, Trung bình, Nhỏ nhất, Lớn nhất, Đếm số, Tích theo định dạng ngay trong bảng (kể cả bảng có ô gộp).
-- **Chuẩn hóa:** chuẩn hóa dàn trang và đoạn văn (có chọn canh lề, áp cho nhiều đoạn cùng lúc), định dạng số (kiểu Việt, Mỹ, SI, số chữ số thập phân, kiểu kỹ thuật), đọc số và đơn vị bằng chữ, rà soát công thức hóa học, toán, ký hiệu và đơn vị, soạn phương trình, và các công cụ AI (viết lại, dịch, văn phong, ngữ pháp, thuật ngữ, từ đồng nghĩa).
+- **Chuẩn hóa:** chuẩn hóa dàn trang và đoạn văn (có chọn canh lề, áp cho nhiều đoạn cùng lúc), định dạng số (kiểu Việt, Mỹ, SI, số chữ số thập phân, kiểu kỹ thuật), đọc số và đơn vị bằng chữ, rà soát công thức hóa học, toán, ký hiệu và đơn vị, soạn phương trình, và các công cụ AI gắn trong TaskPane cùng thẻ **Cài đặt** (viết lại, dịch thuật, hỏi AI, văn phong, ngữ pháp, thuật ngữ; hỗ trợ nhiều hồ sơ khóa, chọn rõ nhà cung cấp hoặc cổng tùy chỉnh và DeepL cho dịch thuật).
 
 ## Ảnh chụp màn hình
 
@@ -53,7 +53,7 @@ Gỡ cài đặt: chạy `uninstall.bat` với quyền quản trị.
 
 ## Công cụ AI và quyền riêng tư
 
-- Công cụ AI là tùy chọn. Bạn tự nhập **khóa API của mình** (Anthropic, Google Gemini, OpenAI hoặc dịch vụ tương thích OpenAI) trong **Cài đặt**.
+- Công cụ AI là tùy chọn. Bạn tự nhập **khóa API của mình** (Anthropic, Google Gemini, OpenAI, OpenRouter, Nvidia NIM, Groq, DeepL chỉ cho dịch thuật, hoặc cổng tùy chỉnh tương thích OpenAI) trong **Cài đặt**.
 - Khóa API được mã hóa bằng DPAPI của Windows và lưu trên máy bạn, không nằm trong repo.
 - Chỉ văn bản bạn chủ động gửi bằng các nút AI (thường là phần đang bôi đen) mới được gửi tới nhà cung cấp bạn chọn. Các chức năng khác chạy hoàn toàn trên máy.
 
@@ -83,9 +83,9 @@ A Microsoft Word add-in for technical report writers: page and paragraph layout,
 
 The add-in adds three tabs to the Word ribbon:
 
-- **Công cụ (Tools):** frequently used Word commands (font, paragraph, page, insert, pictures, tables) in one neatly arranged tab, plus the add-in's own standardization buttons and the language switch.
+- **Công cụ (Tools):** frequently used Word commands (font, paragraph, page, insert, pictures, tables — including border color/weight and Bullet/Numbering dropdowns) in one neatly arranged tab, plus the add-in's own standardization buttons. The language switch (**VI | EN**) is on the Standardize tab and in Settings.
 - **My table:** apply one consistent table style to all tables (header, borders, zebra rows, font, size, cell alignment), add or delete rows and columns, and calculate Sum, Average, Min, Max, Count and format-based Product directly in a table (including tables with merged cells).
-- **Chuẩn hóa (Standardize):** page and paragraph standardization (selectable alignment, applies to several selected paragraphs at once), number formatting (Vietnamese, US, SI styles, decimal places, scientific style), reading numbers and units in words, review of chemical and math formulas, symbols and units, an equation composer, and optional AI tools (rewrite, translate, style, grammar, terminology, synonyms).
+- **Chuẩn hóa (Standardize):** page and paragraph standardization (selectable alignment, applies to several selected paragraphs at once), number formatting (Vietnamese, US, SI styles, decimal places, scientific style), reading numbers and units in words, review of chemical and math formulas, symbols and units, an equation composer, and optional AI tools inside an integrated TaskPane with a **Settings** tab (rewrite, translate, ask AI, style, grammar, terminology; supports multiple key profiles, explicit provider or custom gateway selection, and DeepL for translation).
 
 ### Screenshots
 
@@ -126,7 +126,7 @@ To remove it, run `uninstall.bat` as administrator.
 
 ### AI tools and privacy
 
-- The AI tools are optional. You enter **your own API key** (Anthropic, Google Gemini, OpenAI, or an OpenAI-compatible service) in **Settings**.
+- The AI tools are optional. You enter **your own API key** (Anthropic, Google Gemini, OpenAI, OpenRouter, Nvidia NIM, Groq, DeepL for translation only, or a custom OpenAI-compatible gateway) in **Settings**.
 - The key is encrypted with Windows DPAPI and stored on your machine, never in this repository.
 - Only the text you send with an AI button (usually the selected text) is sent to the provider you chose. Everything else runs locally.
 

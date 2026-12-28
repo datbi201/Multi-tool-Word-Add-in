@@ -13,5 +13,11 @@ bin\real-word-align.exe
 "%FW%\csc.exe" /nologo /codepage:65001 /target:exe /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.Security.dll /r:System.Xml.dll /out:bin\real-word-mso.exe src\*.cs tools\RealWordMso.cs
 if errorlevel 1 (pause & exit /b 1)
 bin\real-word-mso.exe
+"%FW%\csc.exe" /nologo /codepage:65001 /target:exe /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.Security.dll /r:System.Xml.dll /out:bin\real-word-pagenum.exe src\*.cs tools\RealWordPageNum.cs
+if errorlevel 1 (pause & exit /b 1)
+bin\real-word-pagenum.exe
+"%FW%\csc.exe" /nologo /codepage:65001 /target:exe /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.Security.dll /r:System.Xml.dll /out:bin\real-word-decimal.exe src\*.cs tools\RealWordDecimal.cs
+if errorlevel 1 (pause & exit /b 1)
+bin\real-word-decimal.exe
 pause
 endlocal

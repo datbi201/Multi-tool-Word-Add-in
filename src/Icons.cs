@@ -538,6 +538,47 @@ namespace TroLyKyThuat
                             g.DrawLines(p, ar2);
                         }
                         break;
+                    case "btnTranslate":
+                        using (var p = new Pen(Dark, 1.6f) { LineJoin = LineJoin.Round })
+                        using (var b = new SolidBrush(BgLightBlue))
+                        {
+                            using (var r1 = RoundPath(4, 4, 14, 14, 2.5f)) { g.FillPath(b, r1); g.DrawPath(p, r1); }
+                            using (var r2 = RoundPath(14, 14, 14, 14, 2.5f)) g.DrawPath(p, r2);
+                        }
+                        using (var f = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+                        using (var bd = new SolidBrush(Dark))
+                        using (var bb = new SolidBrush(Blue))
+                        {
+                            g.DrawString("A", f, bb, 6.2f, 4.5f);
+                            g.DrawString("V", f, bd, 16.5f, 14.2f);
+                        }
+                        using (var p = new Pen(Blue, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        {
+                            g.DrawArc(p, 19, 5, 8, 8, -90, 120);
+                            g.DrawArc(p, 5, 19, 8, 8, 90, 120);
+                        }
+                        break;
+                    case "btnAskAi":
+                        using (var b = new SolidBrush(BgLightBlue))
+                        using (var p = new Pen(Dark, 1.7f) { LineJoin = LineJoin.Round })
+                        using (var path = new GraphicsPath())
+                        {
+                            path.AddArc(4, 4, 6, 6, 180, 90);
+                            path.AddArc(22, 4, 6, 6, 270, 90);
+                            path.AddArc(22, 16, 6, 6, 0, 90);
+                            path.AddLine(14, 22, 9, 27);
+                            path.AddLine(9, 27, 9, 22);
+                            path.AddArc(4, 16, 6, 6, 90, 90);
+                            path.CloseFigure();
+                            g.FillPath(b, path);
+                            g.DrawPath(p, path);
+                        }
+                        using (var f = new Font("Segoe UI", 11f, FontStyle.Bold))
+                        using (var bb = new SolidBrush(Blue))
+                        {
+                            g.DrawString("?", f, bb, 11.2f, 5.5f);
+                        }
+                        break;
                     case "btnAiTools":
                         using (var p = new Pen(Dark, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                         using (var path = RoundPath(4, 11, 24, 16, 3f))
@@ -689,6 +730,27 @@ namespace TroLyKyThuat
                         {
                             p.DashPattern = new float[] { 2.0f, 1.6f };
                             g.DrawRectangle(p, 10, 7, 12, 18);
+                        }
+                        break;
+                    case "mnuPgNum":
+                        // Rev0.9.6.1: Chèn số trang: trang giấy, vài dòng chữ xám, số trang "#" xanh ở chân trang
+                        using (var p = new Pen(Dark, 1.6f) { LineJoin = LineJoin.Round })
+                        using (var path = RoundPath(6, 3, 20, 26, 2f))
+                        {
+                            g.DrawPath(p, path);
+                        }
+                        using (var p = new Pen(Color.FromArgb(138, 138, 138), 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        {
+                            g.DrawLine(p, 10, 8, 22, 8);
+                            g.DrawLine(p, 10, 12, 22, 12);
+                            g.DrawLine(p, 10, 16, 18, 16);
+                        }
+                        using (var p = new Pen(Blue, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        {
+                            g.DrawLine(p, 14.5f, 19.5f, 13.5f, 26.5f);
+                            g.DrawLine(p, 18.5f, 19.5f, 17.5f, 26.5f);
+                            g.DrawLine(p, 11.5f, 21.8f, 20.5f, 21.8f);
+                            g.DrawLine(p, 11f, 24.6f, 20f, 24.6f);
                         }
                         break;
                     case "tbParaFormat":

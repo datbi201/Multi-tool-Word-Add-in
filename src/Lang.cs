@@ -229,10 +229,27 @@ namespace TroLyKyThuat
             foreach (Control child in c.Controls) ApplyOne(child, tips);
         }
 
+        public static bool IsRefreshing { get; private set; }
+
         static readonly MethodInfo refreshItems = typeof(ComboBox).GetMethod("RefreshItems", BindingFlags.Instance | BindingFlags.NonPublic);
         static void RefreshCombo(ComboBox cb)
         {
-            try { if (refreshItems != null) refreshItems.Invoke(cb, null); cb.Invalidate(); } catch { }
+            if (cb == null || cb.Items.Count == 0) return;
+            FieldInfo rawField = cb.Items[0] != null ? cb.Items[0].GetType().GetField("Raw", BindingFlags.Instance | BindingFlags.Public) : null;
+            if (rawField != null && rawField.FieldType == typeof(bool))
+            {
+                bool hasTranslatable = false;
+                for (int i = 0; i < cb.Items.Count; i++)
+                {
+                    object it = cb.Items[i];
+                    if (it != null && !(bool)rawField.GetValue(it)) { hasTranslatable = true; break; }
+                }
+                if (!hasTranslatable) { cb.Invalidate(); return; }
+            }
+            IsRefreshing = true;
+            try { if (refreshItems != null) refreshItems.Invoke(cb, null); cb.Invalidate(); }
+            catch { }
+            finally { IsRefreshing = false; }
         }
     }
 }

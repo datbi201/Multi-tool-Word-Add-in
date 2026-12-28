@@ -42,7 +42,7 @@ namespace TroLyKyThuat
         struct RECT { public int Left, Top, Right, Bottom; }
 
         sealed class DpiState { public int Dpi = 96; public int Zoom = 100; }
-        static readonly ConditionalWeakTable<Form, DpiState> States = new ConditionalWeakTable<Form, DpiState>();
+        static readonly ConditionalWeakTable<Control, DpiState> States = new ConditionalWeakTable<Control, DpiState>();
 
         sealed class ContextScope : IDisposable
         {
@@ -93,6 +93,15 @@ namespace TroLyKyThuat
             form.AutoScaleDimensions = new SizeF(96f, 96f);
             form.AutoScaleMode = AutoScaleMode.Dpi;
             form.Font = CreateUiFont(ptSize, FontStyle.Regular);
+        }
+
+        /// <summary>Cấu hình chuẩn DPI cho UserControl (ví dụ TaskPaneHost gắn trong Word).</summary>
+        public static void ConfigureControl(ContainerControl ctrl, float ptSize)
+        {
+            if (ctrl == null) return;
+            ctrl.AutoScaleDimensions = new SizeF(96f, 96f);
+            ctrl.AutoScaleMode = AutoScaleMode.Dpi;
+            ctrl.Font = CreateUiFont(ptSize, FontStyle.Regular);
         }
 
         /// <summary>Tạo font giao diện sắc nét (ưu tiên Segoe UI, fallback sang SystemFonts).</summary>
@@ -146,29 +155,29 @@ namespace TroLyKyThuat
             catch { return 96; }
         }
 
-        static DpiState StateOf(Form f)
+        static DpiState StateOf(Control f)
         {
             DpiState st;
             if (!States.TryGetValue(f, out st)) { st = new DpiState(); st.Dpi = DeviceDpiOf(f); States.Add(f, st); }
             return st;
         }
 
-        /// <summary>DPI mà bố cục của form đang được dựng theo (đổi sau mỗi lần co giãn).</summary>
-        public static int LayoutDpi(Form f) { return StateOf(f).Dpi; }
+        /// <summary>DPI mà bố cục của form/control đang được dựng theo (đổi sau mỗi lần co giãn).</summary>
+        public static int LayoutDpi(Control f) { return StateOf(f).Dpi; }
 
-        public static float LayoutScale(Form form)
+        public static float LayoutScale(Control form)
         {
             DpiState state = StateOf(form);
             return state.Dpi / 96f * (state.Zoom / 100f);
         }
 
-        public static void SetZoom(Form form, int percent, Action reflow = null)
+        public static void SetZoom(Control form, int percent, Action reflow = null)
         {
             if (percent < 50 || percent > 130) throw new ArgumentOutOfRangeException("percent");
             using (EnterPerMonitorV2()) ApplyZoom(form, percent, reflow);
         }
 
-        static void ApplyZoom(Form form, int percent, Action reflow)
+        static void ApplyZoom(Control form, int percent, Action reflow)
         {
             DpiState state = StateOf(form);
             if (state.Zoom == percent) return;
@@ -222,8 +231,8 @@ namespace TroLyKyThuat
             return true;
         }
 
-        /// <summary>Gọi khi form vừa hiện: nếu màn hình thật có DPI khác DPI bố cục thì co giãn ngay (trường hợp form dựng ở màn hình chính rồi hiện ở màn hình khác).</summary>
-        public static void SyncDpi(Form f)
+        /// <summary>Gọi khi form/control vừa hiện: nếu màn hình thật có DPI khác DPI bố cục thì co giãn ngay.</summary>
+        public static void SyncDpi(Control f)
         {
             try
             {
@@ -273,13 +282,13 @@ namespace TroLyKyThuat
             return new Font(f.FontFamily, f.Size * k, f.Style, f.Unit);
         }
 
-        static void ApplyDpi(Form f, int newDpi, Rectangle suggested, bool useRect)
+        static void ApplyDpi(Control f, int newDpi, Rectangle suggested, bool useRect)
         {
             if (f == null || newDpi < 96 || newDpi > 480) return;
             DpiState st = StateOf(f);
             if (newDpi == st.Dpi)
             {
-                if (useRect) f.Bounds = suggested;
+                if (useRect && f is Form) f.Bounds = suggested;
                 return;
             }
             float k = (float)newDpi / (float)st.Dpi;
@@ -289,7 +298,7 @@ namespace TroLyKyThuat
             Log.W("DPI: " + f.GetType().Name + " " + oldDpi + " -> " + newDpi + " (x" + k.ToString("0.00") + "), font " + f.Font.SizeInPoints.ToString("0.0") + "pt");
         }
 
-        static void ScaleForm(Form f, float k, Rectangle suggested, bool useRect)
+        static void ScaleForm(Control f, float k, Rectangle suggested, bool useRect)
         {
             var own = new List<KeyValuePair<Control, Font>>();
             CollectOwnFonts(f, own);          // font riêng của từng điều khiển, lấy trước khi đổi font form
@@ -300,8 +309,11 @@ namespace TroLyKyThuat
                 foreach (KeyValuePair<Control, Font> kv in own) kv.Key.Font = Scaled(kv.Value, k);
                 ScaleColumns(f, k);         // trước khi co giãn kích thước: các cột co động sẽ được tính lại theo bề rộng mới trong ReflowAll
                 f.Scale(new SizeF(k, k));
-                if (useRect) f.Bounds = suggested;
-                ClampToScreen(f);   // cửa sổ cao hơn 100% không được vượt khỏi màn hình nhỏ hơn
+                if (f is Form)
+                {
+                    if (useRect) f.Bounds = suggested;
+                    ClampToScreen((Form)f);   // cửa sổ cao hơn 100% không được vượt khỏi màn hình nhỏ hơn
+                }
             }
             finally { f.ResumeLayout(true); }
         }

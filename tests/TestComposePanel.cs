@@ -18,7 +18,12 @@ static class TestComposePanel
     static T Field<T>(PaneForm form, string name)
     {
         var field = typeof(PaneForm).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
-        return field == null ? default(T) : (T)field.GetValue(form);
+        if (field != null) return (T)field.GetValue(form);
+        var hostField = typeof(PaneForm).GetField("host", BindingFlags.NonPublic | BindingFlags.Instance);
+        object host = hostField == null ? null : hostField.GetValue(form);
+        if (host == null) return default(T);
+        var hf = typeof(TaskPaneHost).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
+        return hf == null ? default(T) : (T)hf.GetValue(host);
     }
 
     static bool HasInsertButton(Control parent)

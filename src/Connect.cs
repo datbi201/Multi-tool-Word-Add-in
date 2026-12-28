@@ -1,4 +1,4 @@
-﻿// Trợ lý Kỹ thuật - Rev0.4: điểm vào của COM add-in cho Word (không cần Visual Studio, không cần PIA).
+// Trợ lý Kỹ thuật - Rev0.4: điểm vào của COM add-in cho Word (không cần Visual Studio, không cần PIA).
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -34,6 +34,14 @@ namespace TroLyKyThuat
         [DispId(1)]
         [return: MarshalAs(UnmanagedType.BStr)]
         string GetCustomUI([In, MarshalAs(UnmanagedType.BStr)] string RibbonID);
+    }
+
+    // Giao diện TaskPane gắn bên trong cửa sổ Word (ICustomTaskPaneConsumer, dùng IntPtr tránh lỗi CLR marshaler).
+    [ComImport, Guid("000C033E-0000-0000-C000-000000000046"), TypeLibType((short)4160)]
+    public interface ICustomTaskPaneConsumer
+    {
+        [DispId(1)]
+        void CTPFactoryAvailable(IntPtr CTPFactoryInst);
     }
 
     /// <summary>
@@ -119,12 +127,21 @@ namespace TroLyKyThuat
     [Guid("6F1C2B54-9A3E-4D0B-8B7A-3C5D2E1F0A47")]
     [ProgId("TroLyKyThuat.Connect")]
     [ClassInterface(ClassInterfaceType.AutoDispatch)]
-    public class Connect : IDTExtensibility2, IRibbonExtensibility
+    public class Connect : IDTExtensibility2, IRibbonExtensibility, ICustomTaskPaneConsumer
     {
         static Connect() { Log.W("Connect: static constructor (DLL da nap)"); }
         public Connect() { Log.W("Connect: constructor"); }
 
+        sealed class CtpSlot
+        {
+            public int Hwnd;
+            public object Ctp;
+            public TaskPaneHost Host;
+        }
+
         object wordApp;
+        object ctpFactory;
+        readonly List<CtpSlot> ctpSlots = new List<CtpSlot>();
         PaneForm pane;
         Thread uiThread;
         readonly ManualResetEvent ready = new ManualResetEvent(false);
@@ -135,11 +152,11 @@ namespace TroLyKyThuat
     <tabs>
       <tab id=""tabTools"" label=""Công cụ"">
         <group id=""grpTlFont"" label=""Chữ"">
-          <control idMso=""FormatPainter"" size=""large"" />
+          <control idMso=""FormatPainter"" size=""large"" showLabel=""false"" />
           <box id=""bxTlFont"" boxStyle=""vertical"">
             <box id=""bxTlFont1"" boxStyle=""horizontal"">
-              <control idMso=""Font"" />
-              <control idMso=""FontSize"" />
+              <comboBox id=""cbTlFont"" sizeString=""Times New Roman (Headings)"" getText=""GetTlFont"" onChange=""OnTlFont"" getItemCount=""TlFontCount"" getItemLabel=""TlFontLabel"" screentip=""Font chữ"" supertip=""Font của phần đang bôi đen hoặc tại con trỏ. Chọn trong danh sách các font đã cài hoặc gõ tên font."" />
+              <control idMso=""FontSize"" showLabel=""false"" />
             </box>
             <box id=""bxTlFont2"" boxStyle=""horizontal"">
               <control idMso=""Bold"" showLabel=""false"" />
@@ -158,11 +175,11 @@ namespace TroLyKyThuat
           </box>
         </group>
         <group id=""grpTlPara"" label=""Đoạn văn"">
-          <button id=""tbParaFormat"" label=""Chuẩn hóa đoạn văn"" size=""large"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Chuẩn hóa đoạn tại con trỏ hoặc các đoạn bôi đen"" supertip=""Giống nút Chuẩn hóa đoạn văn ở thẻ Chuẩn hóa: canh lề, cỡ chữ, giãn dòng, khoảng cách và thụt dòng theo Cài đặt. Bôi đen nhiều đoạn thì áp cho tất cả cùng lúc."" />
+          <button id=""tbParaFormat"" label=""Chuẩn hóa đoạn văn"" size=""large"" showLabel=""false"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Chuẩn hóa đoạn tại con trỏ hoặc các đoạn bôi đen"" supertip=""Giống nút Chuẩn hóa đoạn văn ở thẻ Chuẩn hóa: canh lề, cỡ chữ, giãn dòng, khoảng cách và thụt dòng theo Cài đặt. Bôi đen nhiều đoạn thì áp cho tất cả cùng lúc."" />
           <box id=""bxTlPara"" boxStyle=""vertical"">
             <box id=""bxTlPara1"" boxStyle=""horizontal"">
-              <control idMso=""Bullets"" showLabel=""false"" />
-              <control idMso=""Numbering"" showLabel=""false"" />
+              <control idMso=""BulletsGalleryWord"" showLabel=""false"" />
+              <control idMso=""NumberingGalleryWord"" showLabel=""false"" />
               <control idMso=""MultilevelListGallery"" showLabel=""false"" />
               <control idMso=""IndentDecrease"" showLabel=""false"" />
               <control idMso=""IndentIncrease"" showLabel=""false"" />
@@ -176,76 +193,89 @@ namespace TroLyKyThuat
               <control idMso=""LineSpacingMenu"" showLabel=""false"" />
             </box>
             <box id=""bxTlPara3"" boxStyle=""horizontal"">
-              <control idMso=""ParagraphDialog"" />
+              <control idMso=""ParagraphDialog"" showLabel=""false"" />
             </box>
           </box>
         </group>
         <group id=""grpTlPage"" label=""Trang"">
-          <button id=""tbPageSetup"" label=""Chuẩn hóa dàn trang"" size=""large"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Chuẩn hóa khổ giấy và lề trang"" supertip=""Giống nút Chuẩn hóa dàn trang ở thẻ Chuẩn hóa: khổ giấy, lề trang dọc và ngang, đầu và chân trang theo Cài đặt."" />
+          <button id=""tbPageSetup"" label=""Chuẩn hóa dàn trang"" size=""large"" showLabel=""false"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Chuẩn hóa khổ giấy và lề trang"" supertip=""Giống nút Chuẩn hóa dàn trang ở thẻ Chuẩn hóa: khổ giấy, lề trang dọc và ngang, đầu và chân trang theo Cài đặt."" />
           <box id=""bxTlPage1"" boxStyle=""vertical"">
-            <button id=""tbAddPort"" label=""Thêm trang dọc"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Thêm 1 trang dọc ngay dưới trang hiện tại"" />
-            <button id=""tbAddLand"" label=""Thêm trang ngang"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Thêm 1 trang ngang ngay dưới trang hiện tại"" />
-            <control idMso=""PageSetupDialog"" />
+            <button id=""tbAddPort"" label=""Thêm trang dọc"" showLabel=""false"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Thêm 1 trang dọc ngay dưới trang hiện tại"" />
+            <button id=""tbAddLand"" label=""Thêm trang ngang"" showLabel=""false"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Thêm 1 trang ngang ngay dưới trang hiện tại"" />
+            <control idMso=""PageSetupDialog"" showLabel=""false"" />
           </box>
           <box id=""bxTlPage2"" boxStyle=""vertical"">
-            <control idMso=""PageSizeGallery"" />
-            <control idMso=""PageOrientationGallery"" />
-            <control idMso=""ColumnsDialog"" />
+            <control idMso=""PageSizeGallery"" showLabel=""false"" />
+            <control idMso=""PageOrientationGallery"" showLabel=""false"" />
+            <control idMso=""ColumnsDialog"" showLabel=""false"" />
           </box>
           <box id=""bxTlPage3"" boxStyle=""vertical"">
-            <control idMso=""BreaksGallery"" />
-            <control idMso=""BordersShadingDialog"" />
-            <control idMso=""PageNumberFormat"" />
+            <control idMso=""BreaksGallery"" showLabel=""false"" />
+            <control idMso=""BordersShadingDialog"" showLabel=""false"" />
+            <menu id=""mnuPgNum"" label=""Chèn số trang"" showLabel=""false"" getImage=""GetImg"" screentip=""Chèn số trang"" supertip=""Chọn vị trí và kiểu số trang cho phần (section) chứa con trỏ: đầu hoặc cuối trang, trái, giữa, phải, hoặc dạng Trang X / Y."">
+              <button id=""pgTopL"" label=""Đầu trang, bên trái"" onAction=""OnBtn"" />
+              <button id=""pgTopC"" label=""Đầu trang, ở giữa"" onAction=""OnBtn"" />
+              <button id=""pgTopR"" label=""Đầu trang, bên phải"" onAction=""OnBtn"" />
+              <menuSeparator id=""sepPg1"" />
+              <button id=""pgBotL"" label=""Cuối trang, bên trái"" onAction=""OnBtn"" />
+              <button id=""pgBotC"" label=""Cuối trang, ở giữa"" onAction=""OnBtn"" />
+              <button id=""pgBotR"" label=""Cuối trang, bên phải"" onAction=""OnBtn"" />
+              <button id=""pgBotXY"" label=""Cuối trang, ở giữa: Trang X / Y"" onAction=""OnBtn"" />
+              <menuSeparator id=""sepPg2"" />
+              <button id=""pgRemove"" label=""Xóa số trang"" onAction=""OnBtn"" />
+              <control idMso=""PageNumberFormat"" />
+            </menu>
           </box>
         </group>
         <group id=""grpTlIns"" label=""Chèn"">
           <box id=""bxTlIns1"" boxStyle=""vertical"">
-            <control idMso=""SymbolInsertGallery"" />
-            <control idMso=""ShapesInsertGallery"" />
-            <control idMso=""SmartArtInsert"" />
+            <control idMso=""EquationInsertGallery"" showLabel=""false"" />
+            <control idMso=""ShapesInsertGallery"" showLabel=""false"" />
+            <control idMso=""SmartArtInsert"" showLabel=""false"" />
           </box>
           <box id=""bxTlIns2"" boxStyle=""vertical"">
-            <control idMso=""CaptionInsert"" />
-            <control idMso=""CrossReferenceInsert"" />
-            <control idMso=""TextBoxInsertGallery"" />
+            <control idMso=""CaptionInsert"" showLabel=""false"" />
+            <control idMso=""CrossReferenceInsert"" showLabel=""false"" />
+            <control idMso=""TextBoxInsertGallery"" showLabel=""false"" />
           </box>
-          <control idMso=""EquationInsertGallery"" size=""large"" />
-        </group>
-        <group id=""grpTlLang"" label=""Ngôn ngữ"">
-          <button id=""btnLangT"" getLabel=""GetLangLabel"" size=""large"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Đổi ngôn ngữ giao diện Việt, Anh"" supertip=""Bấm để đổi giữa tiếng Việt và English. Có hiệu lực ngay cho Ribbon và bảng điều khiển, không cần mở lại Word. Cũng chọn được ở Cài đặt."" />
+          <control idMso=""SymbolInsertGallery"" size=""large"" showLabel=""false"" />
         </group>
         <group id=""grpTlPic"" label=""Ảnh và xem"">
           <box id=""bxTlPic1"" boxStyle=""vertical"">
-            <control idMso=""PicturesCompress"" />
-            <control idMso=""PictureCrop"" />
+            <control idMso=""PicturesCompress"" showLabel=""false"" />
+            <control idMso=""PictureCrop"" showLabel=""false"" />
           </box>
           <box id=""bxTlView"" boxStyle=""vertical"">
-            <control idMso=""ZoomOnePage"" />
-            <control idMso=""ZoomTwoPages"" />
-            <control idMso=""ZoomPageWidth"" />
+            <control idMso=""ZoomOnePage"" showLabel=""false"" />
+            <control idMso=""ZoomTwoPages"" showLabel=""false"" />
+            <control idMso=""ZoomPageWidth"" showLabel=""false"" />
           </box>
         </group>
         <group id=""grpTlTbl"" label=""Bảng"">
-          <control idMso=""TableInsertGallery"" size=""large"" />
+          <control idMso=""TableInsertGallery"" size=""large"" showLabel=""false"" />
           <box id=""bxTlTbl1"" boxStyle=""vertical"">
-            <control idMso=""ShadingColorPicker"" />
-            <control idMso=""TableBordersMenu"" />
-            <control idMso=""TextDirectionGallery"" />
+            <control idMso=""ShadingColorPicker"" showLabel=""false"" />
+            <control idMso=""TableBordersMenu"" showLabel=""false"" />
+            <control idMso=""TextDirectionGallery"" showLabel=""false"" />
+          </box>
+          <box id=""bxTlTblBorder"" boxStyle=""vertical"">
+            <control idMso=""BorderColorPicker"" showLabel=""false"" />
+            <control idMso=""TableDrawBorderPenWeight"" showLabel=""false"" />
           </box>
           <box id=""bxTlTbl2"" boxStyle=""vertical"">
-            <control idMso=""TableRowsDistribute"" />
-            <control idMso=""TableColumnsDistribute"" />
-            <control idMso=""TableRepeatHeaderRows"" />
+            <control idMso=""TableRowsDistribute"" showLabel=""false"" />
+            <control idMso=""TableColumnsDistribute"" showLabel=""false"" />
+            <control idMso=""TableRepeatHeaderRows"" showLabel=""false"" />
           </box>
           <box id=""bxTlTbl3"" boxStyle=""vertical"">
-            <control idMso=""SplitCells"" />
-            <control idMso=""TableSplitTable"" />
-            <control idMso=""MergeCells"" />
+            <control idMso=""SplitCells"" showLabel=""false"" />
+            <control idMso=""TableSplitTable"" showLabel=""false"" />
+            <control idMso=""MergeCells"" showLabel=""false"" />
           </box>
           <box id=""bxTlTbl4"" boxStyle=""vertical"">
-            <control idMso=""ConvertTextToTable"" />
-            <control idMso=""TableAutoFitMenu"" />
-            <control idMso=""TableFormulaDialog"" />
+            <control idMso=""ConvertTextToTable"" showLabel=""false"" />
+            <control idMso=""TableAutoFitMenu"" showLabel=""false"" />
+            <control idMso=""TableFormulaDialog"" showLabel=""false"" />
           </box>
           <box id=""bxTlAl"" boxStyle=""vertical"">
             <box id=""bxTlAl1"" boxStyle=""horizontal"">
@@ -326,6 +356,7 @@ namespace TroLyKyThuat
           <box id=""bxChar2"" boxStyle=""vertical"">
             <menu id=""mnuTxtAl"" label=""Căn ô chữ"" size=""normal"" getImage=""GetImg"" screentip=""Căn các ô chứa chữ"">
               <button id=""txtAlL"" label=""Trái"" onAction=""OnBtn"" />
+              <button id=""txtAlC"" label=""Giữa"" onAction=""OnBtn"" />
               <button id=""txtAlJ"" label=""Hai bên"" onAction=""OnBtn"" />
             </menu>
             <menu id=""mnuNumAl"" label=""Căn ô số"" size=""normal"" getImage=""GetImg"" screentip=""Căn các ô chứa số"">
@@ -402,8 +433,9 @@ namespace TroLyKyThuat
           <button id=""btnTerm"" label=""Thuật ngữ"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Rà soát và tra thuật ngữ bằng AI"" />
           <button id=""btnStyle"" label=""Văn phong"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Rà soát văn phong bằng AI"" />
           <button id=""btnGram"" label=""Ngữ pháp"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Rà soát ngữ pháp bằng AI"" />
-          <button id=""btnSyn"" label=""Từ đồng nghĩa"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Gợi ý từ đồng nghĩa bằng AI"" />
-          <button id=""btnAiTools"" label=""Viết lại"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Viết lại và dịch vùng bôi đen bằng AI"" />
+          <button id=""btnAiTools"" label=""Viết lại"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Viết lại đoạn đang bôi đen bằng AI"" />
+          <button id=""btnTranslate"" label=""Dịch thuật"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Dịch đoạn đang bôi đen bằng AI hoặc DeepL"" />
+          <button id=""btnAskAi"" label=""Hỏi AI"" size=""normal"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Hỏi đáp và yêu cầu AI bằng ngôn ngữ tự nhiên"" />
         </group>
         <group id=""grpPane"" label=""Cài đặt"">
           <button id=""btnPane"" label=""Bảng điều khiển"" size=""large"" getImage=""GetImg"" onAction=""OnBtn"" screentip=""Mở bảng điều khiển"" supertip=""Rà soát và soạn phương trình."" />
@@ -468,6 +500,7 @@ namespace TroLyKyThuat
         // ---- phát hiện con trỏ trong bảng để gợi ý thẻ "My table ●"
         System.Windows.Forms.Timer tblTimer;
         bool lastInTable;
+        string lastSelFont = "";
         bool tblDetecting;
         void StartTableDetect()
         {
@@ -492,6 +525,13 @@ namespace TroLyKyThuat
                         {
                             lastInTable = cur;
                             try { if (ribbonUi != null) ((dynamic)ribbonUi).InvalidateControl("tabTable"); } catch { }
+                        }
+                        // Rev0.9.6.1: ô font tự làm của thẻ Công cụ không tự theo vùng chọn như ô Font của Word, nên làm mới khi font tại con trỏ đổi
+                        string fontNow = SelectionFontName();
+                        if (fontNow != lastSelFont)
+                        {
+                            lastSelFont = fontNow;
+                            try { if (ribbonUi != null) ((dynamic)ribbonUi).InvalidateControl("cbTlFont"); } catch { }
                         }
                     }
                     catch { }
@@ -527,7 +567,7 @@ namespace TroLyKyThuat
             if (id.StartsWith("auto_")) return "sw:" + WordPalette.AutoHex(id.Substring(5));
             switch (id)
             {
-                case "btnLang": case "btnLangT": return "btnLang:" + Lang.Current;
+                case "btnLang": return "btnLang:" + Lang.Current;
                 case "btnNumStyle": return id + ":" + AppSettings.Load().NumStyle;
                 case "btnSync": { AppSettings q = AppSettings.Load(); return id + ":" + (q.SyncSci ? "sci" : q.SyncDec.ToString(CultureInfo.InvariantCulture)); }
                 case "btnHdrBg": case "mnuHdrBg": return "btnHdrBg:" + AppSettings.Load().HdrBg;
@@ -598,6 +638,54 @@ namespace TroLyKyThuat
         }
 
         // ---- danh sách font (4 font cố định, hiển thị đúng kiểu chữ), cỡ chữ chuẩn Word, độ dày viền, số lượng
+        // ---- Rev0.9.6.1: ô font của thẻ Công cụ (rộng hơn ô Font có sẵn của Word để hiện đủ tên font)
+        static string[] installedFonts;
+        static string[] InstalledFonts()
+        {
+            if (installedFonts == null)
+            {
+                try
+                {
+                    var names = new List<string>();
+                    using (var fc = new System.Drawing.Text.InstalledFontCollection())
+                        foreach (System.Drawing.FontFamily ff in fc.Families) names.Add(ff.Name);
+                    names.Sort(StringComparer.CurrentCultureIgnoreCase);
+                    installedFonts = names.ToArray();
+                }
+                catch { installedFonts = TableParams.FontPresets; }
+            }
+            return installedFonts;
+        }
+        public int TlFontCount(object control) { return InstalledFonts().Length; }
+        public string TlFontLabel(object control, int index) { string[] a = InstalledFonts(); return index >= 0 && index < a.Length ? a[index] : ""; }
+        /// <summary>Tên font tại vùng chọn; rỗng khi vùng chọn lẫn nhiều font (giống ô Font của Word).</summary>
+        public string GetTlFont(object control) { return SelectionFontName(); }
+        string SelectionFontName()
+        {
+            try
+            {
+                dynamic a = wordApp;
+                if (a == null || (int)a.Documents.Count == 0) return "";
+                object n = a.Selection.Font.Name;
+                return n as string ?? "";
+            }
+            catch { return ""; }
+        }
+        public void OnTlFont(object control, string text)
+        {
+            string name = (text ?? "").Trim();
+            if (name.Length == 0) return;
+            try
+            {
+                dynamic a = wordApp;
+                if ((int)a.Documents.Count == 0) return;
+                a.Selection.Font.Name = name;
+                lastSelFont = SelectionFontName();
+            }
+            catch (Exception ex) { Log.W("Doi font loi: " + ex.Message); }
+            Refresh("cbTlFont");
+        }
+
         public int FontCount(object control) { return TableParams.FontPresets.Length; }
         public string FontLabel(object control, int index) { return index >= 0 && index < TableParams.FontPresets.Length ? TableParams.FontPresets[index] : ""; }
         public object FontImg(object control, int index)
@@ -792,7 +880,10 @@ namespace TroLyKyThuat
                     case "btnParaFormat": case "tbParaFormat": Do(delegate(AppSettings s) { return new WordLayout(wordApp).StandardizeParagraphs(s); }); break;
                     case "btnAddLand": case "tbAddLand": Do(delegate(AppSettings s) { return new WordLayout(wordApp).InsertOrientedPage(s, true); }); break;
                     case "btnAddPort": case "tbAddPort": Do(delegate(AppSettings s) { return new WordLayout(wordApp).InsertOrientedPage(s, false); }); break;
-                    case "btnLang": case "btnLangT": ToggleLanguage(); break;
+                    case "pgTopL": case "pgTopC": case "pgTopR": case "pgBotL": case "pgBotC": case "pgBotR": case "pgBotXY": case "pgRemove":
+                        { string pk = id; Do(delegate(AppSettings s) { return new WordLayout(wordApp).InsertPageNumber(pk, Lang.IsEn); }); }
+                        break;
+                    case "btnLang": ToggleLanguage(); break;
                     case "btnPane": ShowPane(null, false); break;
                     case "btnSettings": ShowSettings(); break;
                     case "btnReview": ShowPane("rv", true); break;
@@ -800,8 +891,9 @@ namespace TroLyKyThuat
                     case "btnTerm": ShowPane("term", false); break;
                     case "btnStyle": ShowPane("style", false); break;
                     case "btnGram": ShowPane("gram", false); break;
-                    case "btnAiTools": ShowPane("ai", false); break;
-                    case "btnSyn": ShowPane("syn", false); break;
+                    case "btnAiTools": ShowPane("rewrite", false); break;
+                    case "btnTranslate": ShowPane("translate", false); break;
+                    case "btnAskAi": ShowPane("ask", false); break;
                     case "btnApplyAll": Exec(delegate(WordTables w, AppSettings s) { return w.ApplyAll(s); }, null); break;
                     case "btnApplySel": Exec(delegate(WordTables w, AppSettings s) { return w.ApplyToSelected(s); }, null); break;
                     case "btnTblAlL": Exec(delegate(WordTables w, AppSettings s) { return w.AlignTables(0); }, null); break;
@@ -936,6 +1028,23 @@ namespace TroLyKyThuat
         void OnLanguageChanged()
         {
             try { Host.OnWord<bool>(delegate { try { if (ribbonUi != null) ((dynamic)ribbonUi).Invalidate(); } catch (Exception ex) { Log.W("Invalidate ngon ngu loi: " + ex.Message); } return true; }); } catch (Exception ex) { Log.W("OnLanguageChanged loi: " + ex.Message); }
+            try
+            {
+                Host.OnWord<bool>(delegate
+                {
+                    foreach (CtpSlot s in ctpSlots)
+                    {
+                        try
+                        {
+                            if (s.Host != null && !s.Host.IsDisposed) s.Host.ApplyLanguage();
+                            if (s.Ctp != null) ((dynamic)s.Ctp).Title = Lang.T("Trợ lý Kỹ thuật");
+                        }
+                        catch { }
+                    }
+                    return true;
+                });
+            }
+            catch { }
             try { PaneForm p = pane; if (p != null && !p.IsDisposed && p.IsHandleCreated) p.BeginInvoke(new MethodInvoker(delegate { p.ApplyLanguage(); })); } catch { }
         }
 
@@ -950,6 +1059,20 @@ namespace TroLyKyThuat
 
         bool SayInPane(string msg)
         {
+            bool shown = false;
+            foreach (CtpSlot s in ctpSlots)
+            {
+                try
+                {
+                    if (s.Ctp != null && s.Host != null && !s.Host.IsDisposed && (bool)((dynamic)s.Ctp).Visible)
+                    {
+                        s.Host.Say(msg);
+                        shown = true;
+                    }
+                }
+                catch { }
+            }
+            if (shown) return true;
             try
             {
                 if (pane != null && !pane.IsDisposed && pane.Visible)
@@ -960,6 +1083,88 @@ namespace TroLyKyThuat
             }
             catch { }
             return false;
+        }
+
+        // ---------------------------------------------------------------- ICustomTaskPaneConsumer
+        void ICustomTaskPaneConsumer.CTPFactoryAvailable(IntPtr CTPFactoryInst)
+        {
+            try
+            {
+                if (CTPFactoryInst != IntPtr.Zero) ctpFactory = Marshal.GetObjectForIUnknown(CTPFactoryInst);
+                Log.W("CTPFactoryAvailable: " + (ctpFactory != null ? "OK" : "null"));
+            }
+            catch (Exception ex) { Log.W("CTPFactoryAvailable loi: " + ex); }
+        }
+
+        bool TryShowDockedPane(string tab, bool scan)
+        {
+            if (ctpFactory == null || wordApp == null) return false;
+            try
+            {
+                object activeWin = null;
+                int hwnd = 0;
+                try
+                {
+                    if ((int)((dynamic)wordApp).Documents.Count > 0)
+                    {
+                        activeWin = ((dynamic)wordApp).ActiveWindow;
+                        try { hwnd = (int)((dynamic)activeWin).Hwnd; } catch { }
+                    }
+                }
+                catch { }
+
+                // Loại bỏ các TaskPane của cửa sổ Word đã đóng
+                for (int i = ctpSlots.Count - 1; i >= 0; i--)
+                {
+                    bool alive = false;
+                    try
+                    {
+                        if (ctpSlots[i].Host != null && !ctpSlots[i].Host.IsDisposed)
+                        {
+                            var dummy = ((dynamic)ctpSlots[i].Ctp).Visible;
+                            alive = true;
+                        }
+                    }
+                    catch { }
+                    if (!alive) ctpSlots.RemoveAt(i);
+                }
+
+                CtpSlot slot = null;
+                foreach (CtpSlot s in ctpSlots)
+                {
+                    if (s.Hwnd == hwnd) { slot = s; break; }
+                }
+
+                if (slot == null)
+                {
+                    dynamic ctp = activeWin != null
+                        ? ((dynamic)ctpFactory).CreateCTP("TroLyKyThuat.TaskPaneHost", Lang.T("Trợ lý Kỹ thuật"), activeWin)
+                        : ((dynamic)ctpFactory).CreateCTP("TroLyKyThuat.TaskPaneHost", Lang.T("Trợ lý Kỹ thuật"));
+                    try { ctp.DockPosition = 2; } catch { } // msoCTPDockPositionRight
+                    TaskPaneHost hostCtrl = (TaskPaneHost)ctp.ContentControl;
+                    hostCtrl.InitWord(wordApp);
+                    int w = 460;
+                    try
+                    {
+                        float scale = DpiUtil.GetScaleFactor(hostCtrl);
+                        if (scale > 1.01f) w = Math.Min(700, (int)Math.Round(460 * scale));
+                    }
+                    catch { }
+                    try { ctp.Width = w; } catch { }
+                    slot = new CtpSlot { Hwnd = hwnd, Ctp = ctp, Host = hostCtrl };
+                    ctpSlots.Add(slot);
+                    Log.W("Da tao TaskPane gan trong Word (Hwnd=" + hwnd + ", Width=" + w + ")");
+                }
+
+                ((dynamic)slot.Ctp).Visible = true;
+                slot.Host.ShowAndFocus(tab, scan);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.W("TryShowDockedPane fallback sang Form roi: " + ex.Message);
+                return false;
+            }
         }
 
         // ---------------------------------------------------------------- IDTExtensibility2
@@ -1032,13 +1237,12 @@ namespace TroLyKyThuat
 
         void ShowSettings()
         {
-            EnsurePane();
-            if (pane == null) return;
-            pane.BeginInvoke(new MethodInvoker(delegate { pane.ShowSettingsDialog(); }));
+            ShowPane("settings", false);
         }
 
         void ShowPane(string tab, bool scan)
         {
+            if (TryShowDockedPane(tab, scan)) return;
             EnsurePane();
             if (pane == null) return;
             pane.BeginInvoke(new MethodInvoker(delegate { pane.ShowAndFocus(tab, scan); }));
@@ -1049,6 +1253,15 @@ namespace TroLyKyThuat
             Lang.Changed -= OnLanguageChanged;
             Host.StopPoll();
             StopTableDetect();
+            foreach (CtpSlot s in ctpSlots)
+            {
+                try { if (s.Host != null) s.Host.AllowClose = true; } catch { }
+                try { if (s.Ctp != null) ((dynamic)s.Ctp).Delete(); } catch { }
+                try { if (s.Ctp != null && Marshal.IsComObject(s.Ctp)) Marshal.ReleaseComObject(s.Ctp); } catch { }
+            }
+            ctpSlots.Clear();
+            try { if (ctpFactory != null && Marshal.IsComObject(ctpFactory)) Marshal.ReleaseComObject(ctpFactory); } catch { }
+            ctpFactory = null;
             try
             {
                 if (pane != null && !pane.IsDisposed)

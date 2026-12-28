@@ -1,4 +1,4 @@
-// Trợ lý Kỹ thuật - Rev0.5: bảng điều khiển (WinForms). Cỡ chữ lớn, đặt tên truy cập cho mọi ô để trình đọc màn hình đọc được.
+// Trợ lý Kỹ thuật - Rev0.9.6.3: bảng điều khiển & cài đặt hợp nhất trong TaskPane gắn vào cửa sổ Word (có fallback Form khi cần).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -15,7 +15,7 @@ namespace TroLyKyThuat
     sealed class Item
     {
         public string Text; public string Value;
-        public bool Raw;   // Rev0.9.6: true thì hiện đúng chữ gốc, không dịch (tên ngôn ngữ giao diện)
+        public bool Raw;   // Rev0.9.6: true thì hiện đúng chữ gốc, không dịch (tên ngôn ngữ giao diện / tên model / hồ sơ)
         public Item(string t, string v) { Text = t; Value = v; }
         public override string ToString() { return Raw ? Text : Lang.Msg(Text); }
     }
@@ -29,26 +29,35 @@ namespace TroLyKyThuat
         public static string Val(ComboBox c) { return ((Item)c.SelectedItem).Value; }
     }
 
-    public sealed partial class PaneForm : Form
+    [ComVisible(true)]
+    [Guid("6F1C2B54-9A3E-4D0B-8B7A-3C5D2E1F0A48")]
+    [ProgId("TroLyKyThuat.TaskPaneHost")]
+    [ClassInterface(ClassInterfaceType.AutoDispatch)]
+    public sealed partial class TaskPaneHost : UserControl
     {
-        readonly WordReview rv;
-        readonly WordCompose wc;
+        WordReview rv;
+        WordCompose wc;
         AppSettings st = AppSettings.Load();
         DateTime savedAt = DateTime.MinValue;
         public bool AllowClose;
         bool loading;
+        object wordApp;
 
         TextBox status;
         Label lblTokenFooter;
         TabControl main;
-        TabPage pRv, pCt, pRw;
+        TabPage pRv, pCt, pRw, pSet;
+        SettingsControl settingsCtrl;
         readonly List<Panel> scrolls = new List<Panel>();
         readonly List<FlowLayoutPanel> flows = new List<FlowLayoutPanel>();
+        readonly HashSet<FlowLayoutPanel> reflowing = new HashSet<FlowLayoutPanel>();
         readonly ToolTip tip = new ToolTip();
         System.Windows.Forms.Timer langTimer;
-        int W = 440;
+        string appliedLang = Lang.Current;
+        bool inEmbeddedSaved;
+        int W = 400;
 
-        // thẻ Viết lại (AI)
+        // thẻ Viết lại và Dịch (AI)
         ComboBox cbRwTone;
         TextBox tbRwOrig, tbRwOut;
         Label lblRwCount;
@@ -68,6 +77,7 @@ namespace TroLyKyThuat
         TextBox tbReason;
         Label lblRv;
         Button btnFixSim, btnIgnSim, btnFixAll, btnGoto;
+
         // thẻ Phương trình
         TextBox tbCt;
         Panel ctBox;
@@ -77,6 +87,9 @@ namespace TroLyKyThuat
         CheckBox insertInline, insertDisplay;
         ComposeResult cur;
         bool ctBusy;
+
+        internal ToolTip TipControl { get { return tip; } }
+        internal AppSettings SettingsRef { get { return st; } set { st = value; } }
 
         public static string GetTitle(Version v = null)
         {
@@ -88,108 +101,144 @@ namespace TroLyKyThuat
             return "Trợ lý Kỹ thuật - Rev" + ver;
         }
 
-        public PaneForm(object word)
+        public TaskPaneHost() : this(null, true) { }
+
+        public TaskPaneHost(object word) : this(word, true) { }
+
+        internal TaskPaneHost(object word, bool attachZoom)
         {
+            wordApp = word;
             rv = new WordReview(word);
             wc = new WordCompose(word);
-            Text = GetTitle();
-            DpiUtil.ConfigureForm(this, 11f);
-            Width = 560; Height = 900;
-            MinimumSize = new Size(480, 600);
-            StartPosition = FormStartPosition.Manual;
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            Left = wa.Right - Width; Top = wa.Top; Height = wa.Height;
-            ShowInTaskbar = true;
+            DpiUtil.ConfigureControl(this, 11f);
+            Width = 480; Height = 760;
             tip.AutoPopDelay = 20000; tip.InitialDelay = 400; tip.ShowAlways = true;
 
-            lblTokenFooter = new Label();
-            lblTokenFooter.Dock = DockStyle.Bottom;
-            lblTokenFooter.Height = 24;
-            lblTokenFooter.BackColor = Color.FromArgb(245, 247, 250);
-            lblTokenFooter.ForeColor = Color.FromArgb(75, 85, 99);
-            lblTokenFooter.Font = DpiUtil.CreateUiFont(9f, FontStyle.Regular);
-            lblTokenFooter.TextAlign = ContentAlignment.MiddleLeft;
-            lblTokenFooter.Padding = new Padding(6, 0, 6, 0);
-            lblTokenFooter.Text = Lang.Msg(AiSessionUsage.FormatFooter());
-            lblTokenFooter.AccessibleName = "Số token AI đã dùng trong phiên Word hiện tại";
-            Controls.Add(lblTokenFooter);
-
-            status = new TextBox();
-            status.Multiline = true; status.ReadOnly = true; status.ScrollBars = ScrollBars.Vertical;
-            status.Dock = DockStyle.Bottom; status.Height = 84; status.BackColor = Color.FromArgb(238, 245, 253);
-            status.AccessibleName = "Thông báo kết quả"; status.AccessibleRole = AccessibleRole.StaticText;
-            status.Text = Lang.T("Sẵn sàng.");
-            Controls.Add(status);
-
-            main = new TabControl(); main.Dock = DockStyle.Fill; main.AccessibleName = "Nhóm chức năng"; main.ShowToolTips = true;
-            Controls.Add(main); main.BringToFront();
-            pRv = new TabPage("Chuẩn hóa kỹ thuật"); pRv.ToolTipText = "Rà soát công thức, đơn vị, số kỹ thuật";
-            pCt = new TabPage("Phương trình"); pCt.ToolTipText = "Soạn phương trình hóa học, toán, lý";
-            pRw = new TabPage("Công cụ AI"); pRw.ToolTipText = "Dùng AI cho thuật ngữ, văn phong, ngữ pháp, từ đồng nghĩa, viết lại và dịch";
-            main.TabPages.Add(pRv); main.TabPages.Add(pCt); main.TabPages.Add(pRw);
-            BuildReview(pRv);
-            scopeBoxes.Add(cbScope);
-            cbScope.SelectedIndexChanged += delegate { SyncScope(cbScope); };
-            BuildTextTabs(word);
-            BuildCompose(pCt);
-            AiSessionUsage.Changed += OnAiUsageChanged;
-            main.SelectedIndexChanged += delegate { if (main.SelectedTab == pRw) RefreshAiNotice(); };
-            LoadToUi();
-            ReflowAll();
-            Lang.Apply(this, tip);   // Rev0.9.6: dịch giao diện theo ngôn ngữ đã chọn
-            // nhãn và danh sách đổi nội dung lúc chạy (kết quả quét, bộ đếm từ...): dịch lại định kỳ khi đang ở tiếng Anh
-            langTimer = new System.Windows.Forms.Timer(); langTimer.Interval = 400;
-            langTimer.Tick += delegate { if (Lang.IsEn && Visible && !IsDisposed) Lang.Apply(this, tip); };
-            langTimer.Start();
-            FormClosed += delegate { try { langTimer.Stop(); langTimer.Dispose(); } catch { } };
-            Resize += delegate { ReflowAll(); };
-            // Rev0.9.5.2: nếu màn hình đang hiện có tỷ lệ khác bố cục (ví dụ dựng ở màn 100% rồi hiện ở màn 125-200%), co giãn chữ và nút cho đúng
-            Shown += delegate { DpiUtil.SyncDpi(this); Log.W("Bảng điều khiển hiện: " + DpiUtil.Describe(this)); };
-            UiZoom.Attach(this, main, "pane", ReflowAll);
-            VisibleChanged += delegate { if (!Visible) ClearAllMarksQuiet(); };
-            Activated += delegate { ReloadIfChanged(); };
-            Deactivate += delegate { SaveSettings(); };
-            FormClosed += delegate { AiSessionUsage.Changed -= OnAiUsageChanged; };
-            FormClosing += delegate(object s, FormClosingEventArgs e)
+            SuspendLayout();
+            try
             {
-                SaveSettings(); ClearAllMarksQuiet();
-                if (!AllowClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+                lblTokenFooter = new Label
+                {
+                    Dock = DockStyle.Bottom, Height = 24,
+                    BackColor = Color.FromArgb(245, 247, 250),
+                    ForeColor = Color.FromArgb(75, 85, 99),
+                    Font = DpiUtil.CreateUiFont(9f, FontStyle.Regular),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(6, 0, 6, 0),
+                    Text = Lang.Msg(AiSessionUsage.FormatFooter()),
+                    AccessibleName = "Số token AI đã dùng trong phiên Word hiện tại"
+                };
+                Controls.Add(lblTokenFooter);
+
+                status = new TextBox
+                {
+                    Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                    Dock = DockStyle.Bottom, Height = 84,
+                    BackColor = Color.FromArgb(238, 245, 253),
+                    AccessibleName = "Thông báo kết quả",
+                    AccessibleRole = AccessibleRole.StaticText,
+                    Text = Lang.T("Sẵn sàng.")
+                };
+                Controls.Add(status);
+
+                main = new TabControl { Dock = DockStyle.Fill, AccessibleName = "Nhóm chức năng", ShowToolTips = true };
+                Controls.Add(main);
+                main.BringToFront();
+
+                pRv = new TabPage("Chuẩn hóa kỹ thuật") { ToolTipText = "Rà soát công thức, đơn vị, số kỹ thuật" };
+                pCt = new TabPage("Phương trình") { ToolTipText = "Soạn phương trình hóa học, toán, lý" };
+                pRw = new TabPage("Công cụ AI") { ToolTipText = "Dùng AI cho thuật ngữ, văn phong, ngữ pháp, viết lại, dịch và hỏi AI" };
+                pSet = new TabPage("Cài đặt") { ToolTipText = "Quy ước số, dàn trang, hồ sơ khóa API, ngôn ngữ và hướng dẫn" };
+                main.TabPages.Add(pRv); main.TabPages.Add(pCt); main.TabPages.Add(pRw); main.TabPages.Add(pSet);
+
+                BuildReview(pRv);
+                scopeBoxes.Add(cbScope);
+                cbScope.SelectedIndexChanged += delegate { SyncScope(cbScope); };
+                BuildTextTabs(word);
+                BuildCompose(pCt);
+                settingsCtrl = new SettingsControl(true, tip, OnEmbeddedSettingsSaved);
+                pSet.Controls.Add(settingsCtrl);
+
+                AiSessionUsage.Changed += OnAiUsageChanged;
+                main.SelectedIndexChanged += delegate
+                {
+                    if (main.SelectedTab == pRw) { ReloadIfChanged(); RefreshAiNotice(); RefreshActiveKeyList(); }
+                    else if (main.SelectedTab == pSet && settingsCtrl != null) settingsCtrl.ReloadFromSettings();
+                };
+
+                LoadToUi();
+                if (attachZoom) UiZoom.Attach(this, main, "pane", ReflowAll);
+            }
+            finally { ResumeLayout(false); }
+
+            ReflowAll();
+            appliedLang = Lang.Current;
+            Lang.Apply(this, tip);
+
+            langTimer = new System.Windows.Forms.Timer { Interval = 400 };
+            langTimer.Tick += delegate { if (Visible && !IsDisposed && Lang.Current != appliedLang) ApplyLanguage(); };
+            langTimer.Start();
+
+            Resize += delegate { ReflowAll(); };
+            Disposed += delegate
+            {
+                try { langTimer.Stop(); langTimer.Dispose(); } catch { }
+                AiSessionUsage.Changed -= OnAiUsageChanged;
             };
         }
 
-        /// <summary>Rev0.9.5.2: theo dõi DPI từng màn hình (kéo cửa sổ sang màn hình khác tỷ lệ thì chữ và nút co giãn theo, không bị nhỏ hoặc mờ).</summary>
-        protected override void WndProc(ref Message m)
+        /// <summary>Gắn đối tượng Word.Application sau khi Office tạo TaskPane qua COM.</summary>
+        public void InitWord(object word)
         {
-            if (DpiUtil.HandleDpiMessage(this, ref m)) return;
-            base.WndProc(ref m);
+            if (word == null) return;
+            wordApp = word;
+            rv = new WordReview(word);
+            wc = new WordCompose(word);
+            wtx = new WordText(word);
+            if (tabTerm != null) tabTerm.SetWord(word);
+            if (tabStyle != null) tabStyle.SetWord(word);
+            if (tabGram != null) tabGram.SetWord(word);
+        }
+
+        void OnEmbeddedSettingsSaved()
+        {
+            if (inEmbeddedSaved) return;
+            inEmbeddedSaved = true;
+            try
+            {
+                st = AppSettings.Load();
+                savedAt = FileTime();
+                LoadToUi();
+                ApplyLanguage();
+                Report("Đã lưu cài đặt.");
+            }
+            finally { inEmbeddedSaved = false; }
         }
 
         public void ShowAndFocus(string tab, bool scan)
         {
-            if (!Visible) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            ReloadIfChanged();
             if (tab == "rv") main.SelectedTab = pRv;
             else if (tab == "ct") { main.SelectedTab = pCt; tbCt.Focus(); }
-            Activate();
-            ReloadIfChanged();
-            if (tab == "ai" || tab == "term" || tab == "style" || tab == "gram" || tab == "syn") { OpenTextTab(tab); return; }
+            else if (tab == "settings")
+            {
+                main.SelectedTab = pSet;
+                if (settingsCtrl != null) settingsCtrl.ReloadFromSettings();
+                return;
+            }
+            else if (tab == "ai" || tab == "rewrite" || tab == "translate" || tab == "ask" || tab == "term" || tab == "style" || tab == "gram" || tab == "syn")
+            {
+                OpenTextTab(tab);
+                return;
+            }
             if (scan) DoScan();
         }
 
-        /// <summary>Mở cửa sổ Cài đặt riêng (chạy trên luồng của bảng điều khiển).</summary>
-        public void ShowSettingsDialog()
-        {
-            SaveSettings();
-            using (DpiUtil.EnterPerMonitorV2())
-            using (var f = new SettingsForm()) f.ShowDialog();
-            ReloadIfChanged();
-        }
-
-        /// <summary>Rev0.9.6: đổi ngôn ngữ giao diện khi bảng điều khiển đang mở: dịch lại mọi nhãn, chú thích, mục chọn từ bản gốc tiếng Việt.</summary>
         public void ApplyLanguage()
         {
             try
             {
+                appliedLang = Lang.Current;
                 Lang.Apply(this, tip);
                 if (lblTokenFooter != null) lblTokenFooter.Text = Lang.Msg(AiSessionUsage.FormatFooter());
                 if (status != null && (status.Text == "Sẵn sàng." || status.Text == "Ready.")) status.Text = Lang.T("Sẵn sàng.");
@@ -208,7 +257,6 @@ namespace TroLyKyThuat
             catch { }
         }
 
-        /// <summary>Thông báo từ nút trên Ribbon: hiện kết quả và nạp lại cài đặt nếu Ribbon vừa đổi.</summary>
         public void Say(string msg)
         {
             msg = Lang.Msg(msg);
@@ -217,51 +265,75 @@ namespace TroLyKyThuat
             ReloadIfChanged();
         }
 
+        internal void ClearAllMarksQuietPublic() { ClearAllMarksQuiet(); }
+
         // ------------------------------------------------------------ dựng giao diện
         FlowLayoutPanel Stack(Control page)
         {
-            Panel scroll = new Panel(); scroll.Dock = DockStyle.Fill; scroll.AutoScroll = true;
-            FlowLayoutPanel f = new FlowLayoutPanel();
-            f.FlowDirection = FlowDirection.TopDown; f.WrapContents = false; f.AutoSize = true; f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            f.Padding = new Padding(8);
+            Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            FlowLayoutPanel f = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(8)
+            };
             scroll.Controls.Add(f); page.Controls.Add(scroll);
             scrolls.Add(scroll); flows.Add(f);
             scroll.Resize += delegate { Reflow(scroll, f); };
             return f;
         }
 
-        /// <summary>Cho mọi ô nhập, nút, nhãn dãn theo bề rộng khung hiện tại để nội dung giãn ra khi kéo rộng cửa sổ.</summary>
         void Reflow(Panel scroll, FlowLayoutPanel f)
         {
-            int avail = Math.Max(240, scroll.ClientSize.Width - f.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 10);
+            if (scroll == null || f == null || !reflowing.Add(f)) return;
+            int avail = Math.Max(220, scroll.ClientSize.Width - f.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 10);
             W = avail;
-            foreach (Control c in f.Controls)
+            f.SuspendLayout();
+            try
             {
-                if (c is NumericUpDown) continue;
-                if (c is Label || c is CheckBox) c.MaximumSize = new Size(avail, 0);
-                else if (c is Button) { c.MinimumSize = new Size(avail, 40); c.MaximumSize = new Size(avail, 0); }
-                else if (c is ListView)
+                foreach (Control c in f.Controls)
                 {
-                    ListView lvx = (ListView)c; lvx.Width = avail;
-                    lvx.Height = Math.Max(150, scroll.ClientSize.Height / 4);
-                    if (lvx.Columns.Count == 6)
+                    if (c is NumericUpDown) continue;
+                    if (c is Label || c is CheckBox)
                     {
-                        // Rev0.9.5.2: bề rộng cột cố định lấy từ chính các cột (đã co theo DPI), không dùng số cứng 96 + 84 + 40 + 40 của màn hình 100%
-                        int fixedW = lvx.Columns[0].Width + lvx.Columns[1].Width + lvx.Columns[4].Width + lvx.Columns[5].Width + SystemInformation.VerticalScrollBarWidth + 8;
-                        int rest = Math.Max((int)(120 * DpiUtil.LayoutScale(this)), avail - fixedW);
-                        lvx.Columns[2].Width = rest / 2; lvx.Columns[3].Width = rest - rest / 2;
+                        if (c.MaximumSize.Width != avail || c.MaximumSize.Height != 0) c.MaximumSize = new Size(avail, 0);
                     }
+                    else if (c is Button)
+                    {
+                        if (c.MinimumSize.Width != avail || c.MinimumSize.Height != 40) c.MinimumSize = new Size(avail, 40);
+                        if (c.MaximumSize.Width != avail || c.MaximumSize.Height != 0) c.MaximumSize = new Size(avail, 0);
+                    }
+                    else if (c is ListView)
+                    {
+                        ListView lvx = (ListView)c;
+                        if (lvx.Width != avail) lvx.Width = avail;
+                        int targetH = Math.Max(150, scroll.ClientSize.Height / 4);
+                        if (lvx.Height != targetH) lvx.Height = targetH;
+                        if (lvx.Columns.Count == 6)
+                        {
+                            int fixedW = lvx.Columns[0].Width + lvx.Columns[1].Width + lvx.Columns[4].Width + lvx.Columns[5].Width + SystemInformation.VerticalScrollBarWidth + 8;
+                            int rest = Math.Max((int)(120 * DpiUtil.LayoutScale(this)), avail - fixedW);
+                            int c2 = rest / 2, c3 = rest - c2;
+                            if (lvx.Columns[2].Width != c2) lvx.Columns[2].Width = c2;
+                            if (lvx.Columns[3].Width != c3) lvx.Columns[3].Width = c3;
+                        }
+                    }
+                    else if (c.Width != avail) c.Width = avail;
                 }
-                else c.Width = avail;
+            }
+            finally
+            {
+                f.ResumeLayout(false);
+                reflowing.Remove(f);
             }
         }
 
-        void ReflowAll()
+        internal void ReflowAll()
         {
             for (int i = 0; i < scrolls.Count; i++) Reflow(scrolls[i], flows[i]);
+            if (settingsCtrl != null) settingsCtrl.Reflow();
         }
 
-        /// <summary>Gắn chú thích: hiện khi rê chuột và trình đọc màn hình đọc được như mô tả.</summary>
         T Tip<T>(T c, string text) where T : Control
         {
             tip.SetToolTip(c, text); c.AccessibleDescription = text; return c;
@@ -269,7 +341,7 @@ namespace TroLyKyThuat
 
         Label Lbl(FlowLayoutPanel f, string t)
         {
-            Label l = new Label(); l.Text = t; l.AutoSize = true; l.MaximumSize = new Size(W, 0); l.Margin = new Padding(3, 10, 3, 2);
+            Label l = new Label { Text = t, AutoSize = true, MaximumSize = new Size(W, 0), Margin = new Padding(3, 10, 3, 2) };
             f.Controls.Add(l); return l;
         }
         Label Head(FlowLayoutPanel f, string t)
@@ -279,26 +351,26 @@ namespace TroLyKyThuat
         ComboBox Combo(FlowLayoutPanel f, string name, Item[] items, string tipText)
         {
             Lbl(f, name);
-            ComboBox c = new ComboBox(); c.DropDownStyle = ComboBoxStyle.DropDownList; c.Width = W - 20;
-            c.Items.AddRange(items); c.SelectedIndex = 0; c.AccessibleName = name;
+            ComboBox c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = name };
+            c.Items.AddRange(items); c.SelectedIndex = 0;
             if (tipText != null) Tip(c, tipText);
             f.Controls.Add(c); return c;
         }
         CheckBox Chk(FlowLayoutPanel f, string t, string tipText)
         {
-            CheckBox c = new CheckBox(); c.Text = t; c.AutoSize = true; c.MaximumSize = new Size(W, 0); c.Margin = new Padding(3, 8, 3, 2);
-            c.AccessibleName = t; if (tipText != null) Tip(c, tipText); f.Controls.Add(c); return c;
+            CheckBox c = new CheckBox { Text = t, AutoSize = true, MaximumSize = new Size(W, 0), Margin = new Padding(3, 8, 3, 2), AccessibleName = t };
+            if (tipText != null) Tip(c, tipText); f.Controls.Add(c); return c;
         }
-        /// <summary>Một hàng nút ngắn xếp ngang, mỗi nút chiếm đều bề rộng.</summary>
         Button[] BtnRow(FlowLayoutPanel f, string[] texts, Action[] acts, string[] tips)
         {
-            TableLayoutPanel t = new TableLayoutPanel(); t.ColumnCount = texts.Length; t.RowCount = 1; t.Height = 48; t.Width = W - 10; t.Margin = new Padding(3, 6, 3, 2);
+            TableLayoutPanel t = new TableLayoutPanel { ColumnCount = texts.Length, RowCount = 1, Height = 48, Width = W - 10, Margin = new Padding(3, 6, 3, 2) };
             for (int i = 0; i < texts.Length; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / texts.Length));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             var bs = new Button[texts.Length];
             for (int i = 0; i < texts.Length; i++)
             {
-                Button b = new Button(); b.Text = texts[i]; b.Dock = DockStyle.Fill; b.AccessibleName = texts[i]; Tip(b, tips[i]);
+                Button b = new Button { Text = texts[i], Dock = DockStyle.Fill, AccessibleName = texts[i] };
+                Tip(b, tips[i]);
                 Action a = acts[i]; b.Click += delegate { a(); };
                 t.Controls.Add(b, i, 0); bs[i] = b;
             }
@@ -338,12 +410,14 @@ namespace TroLyKyThuat
                 new Item("SI 1 234,56", "si")
             }, "Tự động nhận tiếng Việt hoặc tiếng Anh gần từng số. Có thể chọn một kiểu cố định cho lần rà soát.");
             chGlyph = Chk(f, "Ký tự nhỏ, thấp", "Công thức cùng dòng với chữ: chọn thì dùng ký tự chỉ số nhỏ, thấp của font Cambria; bỏ chọn thì dùng định dạng chỉ số trên, dưới. Công thức riêng một dòng hoặc có phân số luôn là Equation. Đổi nhanh trên Ribbon bằng nút Kiểu chỉ số.");
-            Button[] b0 = BtnRow(f, new string[] { "Quét", "Hiện lại" }, new Action[] { delegate { DoScan(); }, delegate { Run(delegate { return rv.ClearIgnored(); }); } },
+            BtnRow(f, new string[] { "Quét", "Hiện lại" }, new Action[] { delegate { DoScan(); }, delegate { Run(delegate { return rv.ClearIgnored(); }); } },
                 new string[] { "Quét văn bản theo các mục đã chọn", "Hiện lại các mục đã bỏ qua" });
             lblRv = Lbl(f, "");
-            lv = new ListView();
-            lv.View = View.Details; lv.FullRowSelect = true; lv.MultiSelect = false; lv.HideSelection = false; lv.GridLines = true;
-            lv.Width = W - 10; lv.Height = 280; lv.AccessibleName = "Danh sách các mục cần xem";
+            lv = new ListView
+            {
+                View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, GridLines = true,
+                Width = W - 10, Height = 280, AccessibleName = "Danh sách các mục cần xem"
+            };
             lv.Columns.Add("Mức", 96); lv.Columns.Add("Loại", 84); lv.Columns.Add("Hiện tại", 130); lv.Columns.Add("Đề xuất", 130);
             lv.Columns.Add("Sửa", 48); lv.Columns.Add("Bỏ", 52);
             lv.SelectedIndexChanged += delegate { OnPick(); };
@@ -355,10 +429,9 @@ namespace TroLyKyThuat
             };
             Tip(lv, "Mục đang chọn được tô sáng màu vàng trong văn bản. Bấm dấu ✔ để sửa mục, dấu ✖ để bỏ qua. Bàn phím: Enter để sửa, Delete để bỏ qua.");
             f.Controls.Add(lv);
-            tbReason = new TextBox(); tbReason.Multiline = true; tbReason.ReadOnly = true; tbReason.ScrollBars = ScrollBars.Vertical;
-            tbReason.Width = W - 10; tbReason.Height = 100; tbReason.AccessibleName = "Lý do của mục đang chọn";
+            tbReason = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = W - 10, Height = 100, AccessibleName = "Lý do của mục đang chọn" };
             f.Controls.Add(tbReason);
-            cbFix = new ComboBox(); cbFix.DropDownStyle = ComboBoxStyle.DropDownList; cbFix.Width = W - 10; cbFix.AccessibleName = "Cách sửa";
+            cbFix = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 10, AccessibleName = "Cách sửa" };
             Tip(cbFix, "Chọn cách sửa khi có nhiều cách. Dùng cho dấu ✔ và nút Sửa tương tự.");
             f.Controls.Add(cbFix);
             Button[] b1 = BtnRow(f, new string[] { "Sửa tương tự", "Bỏ qua tương tự", "Sửa hết" },
@@ -384,9 +457,8 @@ namespace TroLyKyThuat
         {
             FlowLayoutPanel f = Stack(page);
             Lbl(f, "Phương trình");
-            ctBox = new Panel(); ctBox.Height = 64; ctBox.Width = W - 20; ctBox.BackColor = Color.White; ctBox.BorderStyle = BorderStyle.FixedSingle;
-            tbCt = new TextBox(); tbCt.BorderStyle = BorderStyle.None; tbCt.TextAlign = HorizontalAlignment.Center; tbCt.Font = new Font("Segoe UI", 14f); tbCt.ForeColor = Color.Black; tbCt.BackColor = Color.White;   // Cambria Math có chiều cao dòng rất lớn nên chữ bị cắt, nhìn như mất chữ
-            tbCt.AccessibleName = "Phương trình cần soạn";
+            ctBox = new Panel { Height = 64, Width = W - 20, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            tbCt = new TextBox { BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = new Font("Segoe UI", 14f), ForeColor = Color.Black, BackColor = Color.White, AccessibleName = "Phương trình cần soạn" };
             Tip(tbCt, "Hóa học: 2H2 + O2 -> 2H2O, SO4^2-, Fe^3+, H_2O. Toán, lý: x^2 + y^2 = r^2, t_{req} = (P D)/(2 S E), \\frac{a}{b}, sqrt(x), \\Delta G. Tự nhận hóa học hay toán.");
             ctBox.Controls.Add(tbCt);
             ctBox.Resize += delegate { CenterInput(); };
@@ -395,7 +467,7 @@ namespace TroLyKyThuat
             CenterInput();
             lblKind = Lbl(f, "");
             lblKind.Font = new Font(Font, FontStyle.Bold);
-            cbOpt = new ComboBox(); cbOpt.DropDownStyle = ComboBoxStyle.DropDownList; cbOpt.Width = W - 20; cbOpt.AccessibleName = "Cách hiểu và sửa";
+            cbOpt = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = W - 20, AccessibleName = "Cách hiểu và sửa" };
             Tip(cbOpt, "Các cách hiểu hoặc sửa phương trình. Mặc định là cách được đề xuất.");
             f.Controls.Add(cbOpt);
             inlinePreview = AddEquationPreview(f, "Chèn công thức cùng dòng", false, out insertInline);
@@ -408,10 +480,8 @@ namespace TroLyKyThuat
 
         EquationPreview AddEquationPreview(FlowLayoutPanel flow, string label, bool display, out CheckBox toggle)
         {
-            var frame = new Panel { Width = W - 20, Height = display ? 164 : 106,
-                BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(6) };
-            var check = new CheckBox { Text = label, AccessibleName = label, Dock = DockStyle.Top,
-                AutoSize = true, Padding = new Padding(2, 4, 2, 6), Enabled = false };
+            var frame = new Panel { Width = W - 20, Height = display ? 164 : 106, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(6) };
+            var check = new CheckBox { Text = label, AccessibleName = label, Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(2, 4, 2, 6), Enabled = false };
             Tip(check, "Tích để chèn ngay công thức đang xem vào tài liệu Word.");
             var preview = new EquationPreview(display) { Dock = DockStyle.Fill, AccessibleRole = AccessibleRole.StaticText };
             frame.Controls.Add(preview);
@@ -420,7 +490,7 @@ namespace TroLyKyThuat
             check.CheckedChanged += delegate
             {
                 if (!check.Checked) return;
-                check.Checked = false; // Có thể tích lại để chèn lần sau.
+                check.Checked = false;
                 if (cur == null || !cur.Ok || cur.Fix == null) return;
                 ComposeResult formula = cur;
                 string error;
@@ -432,7 +502,6 @@ namespace TroLyKyThuat
             return preview;
         }
 
-        /// <summary>Đặt ô nhập vào giữa khung theo chiều dọc; chữ trong ô đã căn giữa theo chiều ngang.</summary>
         void CenterInput()
         {
             if (tbCt == null || ctBox == null) return;
@@ -468,13 +537,11 @@ namespace TroLyKyThuat
 
         void ClearMarkQuiet()
         {
-            if (AllowClose || !rv.HasMark) return;      // đang tắt Word hoặc không có gì để trả lại: không gọi sang luồng chính
+            if (AllowClose || !rv.HasMark) return;
             try { string err; OnWord(delegate { rv.ClearMark(); return 0; }, out err); } catch { }
         }
 
         // ------------------------------------------------------------ đồng bộ cài đặt
-        // Bảng điều khiển chỉ giữ các thông số của thẻ Chuẩn hóa và Phương trình. Thông số khác (bảng, số, khóa API...) nằm ở Ribbon
-        // và cửa sổ Cài đặt, nên luôn nạp tệp mới nhất rồi chỉ ghi đè phần của mình để không làm mất thay đổi từ nơi khác.
         void LoadToUi()
         {
             loading = true;
@@ -496,12 +563,12 @@ namespace TroLyKyThuat
                     UpdateRwRunLabel();
                 }
                 RefreshAiNotice();
-                TopMost = st.TopMost;
+                RefreshActiveKeyList();
             }
             finally { loading = false; }
         }
 
-        void SaveSettings()
+        internal void SaveSettings()
         {
             try
             {
@@ -528,20 +595,24 @@ namespace TroLyKyThuat
             try { return File.GetLastWriteTimeUtc(AppSettings.FilePath); } catch { return DateTime.MinValue; }
         }
 
-        /// <summary>Ribbon hoặc cửa sổ Cài đặt có thể đã đổi cài đặt. Nạp lại nếu tệp mới hơn lần lưu của bảng điều khiển.</summary>
-        void ReloadIfChanged()
+        internal void ReloadIfChanged()
         {
             DateTime t = FileTime();
-            if (t > savedAt) { st = AppSettings.Load(); LoadToUi(); savedAt = t; }
+            if (t > savedAt)
+            {
+                st = AppSettings.Load();
+                LoadToUi();
+                if (settingsCtrl != null) settingsCtrl.ReloadFromSettings();
+                savedAt = t;
+            }
         }
 
         // ------------------------------------------------------------ chạy lệnh an toàn
         void Report(string msg)
         {
-            msg = Lang.Msg(msg);   // Rev0.9.6
+            msg = Lang.Msg(msg);
             status.Text = msg;
             status.AccessibleName = Lang.T("Thông báo kết quả") + ": " + msg;
-            // Rev0.7: không hiện hộp thoại; nội dung nằm ở ô trạng thái và thanh trạng thái của Word.
         }
 
         T OnWord<T>(Func<T> job, out string error)
@@ -607,7 +678,7 @@ namespace TroLyKyThuat
                 cbFix.Items.Add(Lang.Msg(r.FixLabels[i] + ": " + r.Before + " thành " + r.FixShow[i]));
             if (cbFix.Items.Count > 0) cbFix.SelectedIndex = 0;
             string err;
-            OnWord(delegate { return rv.Goto(r.Index); }, out err);   // lỗi khi chuyển vị trí không cần báo
+            OnWord(delegate { return rv.Goto(r.Index); }, out err);
         }
 
         void DoScan()
@@ -698,7 +769,7 @@ namespace TroLyKyThuat
             lblRv.Text = msg; Report(msg);
         }
 
-        // ------------------------------------------------------------ thẻ Viết lại (AI)
+        // ------------------------------------------------------------ thẻ Viết lại & Dịch (AI)
         void BuildRewrite(Control page)
         {
             FlowLayoutPanel f = Stack(page);
@@ -711,15 +782,16 @@ namespace TroLyKyThuat
                 new string[] { "Lấy đoạn văn đang chọn trong Word, đếm số từ" })[0];
 
             lblRwCount = Lbl(f, "Chưa đọc vùng chọn (tối đa 500 từ).");
-            tbRwOrig = new TextBox(); tbRwOrig.Multiline = true; tbRwOrig.ReadOnly = true; tbRwOrig.ScrollBars = ScrollBars.Vertical;
-            tbRwOrig.Width = W - 10; tbRwOrig.Height = 96; tbRwOrig.AccessibleName = "Đoạn gốc đang bôi đen";
+            tbRwOrig = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = W - 10, Height = 96, AccessibleName = "Đoạn gốc đang bôi đen" };
             f.Controls.Add(tbRwOrig);
             rwInBase = tbRwOrig.Height;
             AddGrip(f, tbRwOrig, true);
 
-            FlowLayoutPanel rwRow = new FlowLayoutPanel();
-            rwRow.FlowDirection = FlowDirection.LeftToRight; rwRow.WrapContents = true; rwRow.AutoSize = true; rwRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            rwRow.Margin = new Padding(3, 8, 3, 2); rwRow.Width = W - 10;
+            FlowLayoutPanel rwRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(3, 8, 3, 2), Width = W - 10
+            };
             chkRwRewrite = new CheckBox { Text = "Viết lại", AutoSize = true, Checked = true, Margin = new Padding(3, 6, 14, 3), AccessibleName = "Viết lại" };
             chkRwTranslate = new CheckBox { Text = "Dịch", AutoSize = true, Margin = new Padding(3, 6, 14, 3), AccessibleName = "Dịch" };
             Label lblRwLang = new Label { Text = "Ngôn ngữ đích", AutoSize = true, Margin = new Padding(3, 8, 4, 3) };
@@ -750,8 +822,7 @@ namespace TroLyKyThuat
             btnRwRun.Enabled = false;
 
             Lbl(f, "Bản xem trước (có thể chỉnh sửa trước khi áp dụng)");
-            tbRwOut = new TextBox(); tbRwOut.Multiline = true; tbRwOut.ScrollBars = ScrollBars.Vertical;
-            tbRwOut.Width = W - 10; tbRwOut.Height = 140; tbRwOut.AccessibleName = "Kết quả viết lại xem trước";
+            tbRwOut = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Width = W - 10, Height = 140, AccessibleName = "Kết quả viết lại xem trước" };
             f.Controls.Add(tbRwOut);
             rwOutBase = tbRwOut.Height;
             AddGrip(f, tbRwOut, false);
@@ -811,12 +882,14 @@ namespace TroLyKyThuat
             UpdateRwRunLabel();
         }
 
-        /// <summary>Thanh nắm kéo mỏng dưới ô văn bản: kéo để đổi chiều cao, nhấp đúp để mở rộng gấp ba hoặc thu lại.</summary>
         void AddGrip(FlowLayoutPanel f, TextBox tb, bool isIn)
         {
-            Panel grip = new Panel();
-            grip.Height = Math.Max(7, (int)Math.Round(7 * DeviceDpi / 96.0));
-            grip.Width = tb.Width; grip.Cursor = Cursors.SizeNS; grip.BackColor = Color.FromArgb(205, 210, 218); grip.Margin = new Padding(3, 0, 3, 8);
+            Panel grip = new Panel
+            {
+                Height = Math.Max(7, (int)Math.Round(7 * DeviceDpi / 96.0)),
+                Width = tb.Width, Cursor = Cursors.SizeNS,
+                BackColor = Color.FromArgb(205, 210, 218), Margin = new Padding(3, 0, 3, 8)
+            };
             Tip(grip, "Kéo để thay đổi chiều cao; nhấp đúp để mở rộng hoặc thu lại");
             int startY = 0, startH = 0; bool drag = false;
             grip.MouseDown += delegate { drag = true; startY = Cursor.Position.Y; startH = tb.Height; grip.Capture = true; };
@@ -875,7 +948,6 @@ namespace TroLyKyThuat
         {
             if (rwBusy || !RequireAiKey()) return;
             SaveSettings();
-            // Đọc lại vùng chọn ngay lúc bấm để chắc chắn cập nhật số từ mới nhất
             string err;
             RewriteSnapshot snap = OnWord(delegate { return wtx.GetRewriteSnapshot(); }, out err);
             if (err != null) { Report(err); return; }
@@ -932,6 +1004,79 @@ namespace TroLyKyThuat
             if (err != null) { Report(err); return; }
             btnRwUndo.Enabled = false;
             Report(m);
+        }
+    }
+
+    /// <summary>Cửa sổ nổi dự phòng và hỗ trợ kiểm thử DPI / ngôn ngữ (bọc quanh TaskPaneHost).</summary>
+    public sealed class PaneForm : Form
+    {
+        readonly TaskPaneHost host;
+        readonly ToolTip tip;
+        AppSettings st = AppSettings.Load();
+        public bool AllowClose { get { return host.AllowClose; } set { host.AllowClose = value; } }
+
+        public static string GetTitle(Version v = null) { return TaskPaneHost.GetTitle(v); }
+
+        public PaneForm(object word)
+        {
+            Text = GetTitle();
+            DpiUtil.ConfigureForm(this, 11f);
+            Width = 560; Height = 900;
+            MinimumSize = new Size(480, 600);
+            StartPosition = FormStartPosition.Manual;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            Left = wa.Right - Width; Top = wa.Top; Height = wa.Height;
+            ShowInTaskbar = true;
+
+            host = new TaskPaneHost(word, false) { Dock = DockStyle.Fill };
+            tip = host.TipControl;
+            Controls.Add(host);
+            UiZoom.Attach(this, host, "pane", delegate { host.ReflowAll(); });
+            Resize += delegate { host.ReflowAll(); };
+            Shown += delegate { DpiUtil.SyncDpi(this); Log.W("Bảng điều khiển hiện: " + DpiUtil.Describe(this)); };
+            VisibleChanged += delegate { if (!Visible) host.ClearAllMarksQuietPublic(); };
+            Activated += delegate { host.ReloadIfChanged(); };
+            Deactivate += delegate { host.SaveSettings(); };
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                host.SaveSettings(); host.ClearAllMarksQuietPublic();
+                if (!AllowClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            };
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (DpiUtil.HandleDpiMessage(this, ref m)) return;
+            base.WndProc(ref m);
+        }
+
+        public void ShowAndFocus(string tab, bool scan)
+        {
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            host.ShowAndFocus(tab, scan);
+        }
+
+        public void ShowSettingsDialog()
+        {
+            ShowAndFocus("settings", false);
+        }
+
+        public void ApplyLanguage()
+        {
+            host.ApplyLanguage();
+        }
+
+        public void Say(string msg)
+        {
+            host.Say(msg);
+        }
+
+        void RefreshAiNotice()
+        {
+            host.SettingsRef = st;
+            host.RefreshAiNoticePublic();
         }
     }
 }

@@ -82,7 +82,7 @@ namespace TroLyKyThuat
                 }).ToArray();
                 string job = Guid.NewGuid().ToString("N");
                 string user = MiniJson.Stringify(new Dictionary<string, object> { { "job", job }, { "blocks", rows } });
-                AiChatResult response = AiClient.Complete(key, st.ApiModel, system, user, st.AiTemp, Math.Max(st.AiMaxTokens, 2048));
+                AiChatResult response = AiClient.Complete(key, st.ApiProvider, st.ApiBaseUrl, st.ApiModel, system, user, st.AiTemp, Math.Max(st.AiMaxTokens, 2048));
                 if (!response.Ok) throw new UserMsg("Rà soát dừng ở lô có đoạn " + first + "/" + blocks.Count + ". " + response.Error);
                 try { findings.AddRange(Parse(response.Text, job, mode, batch, longSentenceThreshold)); }
                 catch (FormatException) { throw new UserMsg("AI trả về dữ liệu rà soát không hợp lệ. Hãy quét lại hoặc chọn model khác."); }

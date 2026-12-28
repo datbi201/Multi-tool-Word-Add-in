@@ -345,5 +345,22 @@ namespace TroLyKyThuat
             }
             catch { }
         }
+
+        /// <summary>Chèn văn bản từ Hỏi AI tại vị trí con trỏ (hoặc thay vùng bôi đen) trong một bước Undo.</summary>
+        public string InsertAtCursor(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) throw new UserMsg("Chưa có nội dung để chèn.");
+            Doc();
+            dynamic sel = app.Selection;
+            dynamic rng = sel.Range;
+            string norm = text.Replace("\r\n", "\r").Replace('\n', '\r').TrimEnd('\r');
+            int start = (int)rng.Start;
+            WordTables.Fast((object)app, "Hỏi AI: chèn văn bản", delegate
+            {
+                rng.Text = norm;
+            });
+            try { int end = start + norm.Length; app.Selection.SetRange(end, end); } catch { }
+            return "Đã chèn kết quả AI vào Word. Có thể hoàn tác bằng Ctrl+Z.";
+        }
     }
 }

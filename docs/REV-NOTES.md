@@ -1,3 +1,34 @@
+**Rev0.9.6.6** (15/12; Chưa thử trong Word thật) — Chọn nhà cung cấp trước khi dán khóa (thay cho việc tự dò):
+- Thêm ô **Nhà cung cấp** (OpenAI, Anthropic, Gemini, OpenRouter, Nvidia, Groq, ..., DeepL, Cổng tùy chỉnh) và ô **Địa chỉ cổng** (cho khóa third party). Đã chọn nhà cung cấp thì Kiểm tra chỉ hỏi đúng nhà cung cấp đó, lỗi nói rõ; để trống thì vẫn tự nhận dạng như cũ.
+- **Kiểm thử:** 13 bộ ALL PASS, TestAi 187 → 193.
+
+**Rev0.9.6.5** (15/12; Chưa thử trong Word thật) — Sửa lỗi kết nối khi dùng khóa của cổng third party (reseller/gateway):
+- **Nguyên nhân:** khóa dạng `sk-...` không phải `sk-or-` bị dò nhầm thành OpenRouter vì `GET /models` của OpenRouter là công khai (khóa sai vẫn trả 200); sau đó gọi chat thì OpenRouter báo "not an OpenRouter API key". Nhà cung cấp sai này còn được lưu vào hồ sơ.
+- **Sửa (`AiClient`):** OpenRouter chỉ được nhận khi khóa qua được điểm cuối cần khóa (`/key`); bỏ OpenRouter khỏi danh sách dò khóa `sk-`; nhà cung cấp có tiền tố cố định (OpenRouter, Groq, Nvidia...) đã lưu hoặc đã học mà khóa không khớp tiền tố thì bị bỏ qua; URL cổng dán thiếu `/v1` tự thử thêm `/v1` (cả tải model lẫn chat) và lưu địa chỉ đúng; gửi `User-Agent` để không bị WAF/Cloudflare của cổng chặn; lỗi 401/403 ở máy chủ mặc định có gợi ý nhập `https://địa-chỉ-cổng/v1|khóa`.
+- **Kiểm thử:** `TestAi` 180 → 187, ALL PASS.
+**Rev0.9.6.4** (12/12; Chưa thử qua bản cài trong Word thật) — Sửa lỗi văng Word (`0xc00000fd`) và giảm lag mục nhập khóa API / quét model:
+- **Chặn dứt điểm lỗi văng Word khi lưu/chọn khóa API:** Chặn vòng lặp đệ quy vô hạn giữa `Lang.RefreshCombo` (`ComboBox.RefreshItems()`) với sự kiện đổi hồ sơ khóa (`OnProfilePicked` / `OnActiveKeyChanged`) và `ApplyLanguage()`; không làm mới lại `ComboBox` chứa toàn mục dữ liệu (`Raw = true` như danh sách model AI) và chỉ chạy bộ đếm giờ đồng bộ ngôn ngữ khi ngôn ngữ thực sự đổi.
+- **Tăng tốc giao diện Cài đặt & quét model:** Bọc `SuspendLayout`/`ResumeLayout` khi dựng TaskPane và Cài đặt, `BeginUpdate`/`EndUpdate` khi nạp danh sách model (giảm nạp 400 model còn ~1 ms), thêm khóa chống lặp khi co giãn `Reflow()`; dò song song các nhà cung cấp không cố định tiền tố và trả về ngay khi nhà cung cấp đầu tiên phản hồi OK kèm nén GZip/Deflate.
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 180, 11, 90, 495, 67, 115, 15). Kiểm tra COM trên Word thật (`real-word-check.bat`): 67/67 `idMso` hợp lệ, bảng gộp, căn đoạn, số trang 20/20, dấu thập phân 4/4.
+
+**Rev0.9.6.3** (11/12; Chưa thử qua bản cài trong Word thật) — TaskPane gắn trong Word, đa nhà cung cấp & nhiều hồ sơ khóa API, cập nhật thẻ Công cụ và Chuẩn hóa:
+- **TaskPane hợp nhất trong Word:** Bảng điều khiển và thẻ **Cài đặt** nay gắn chung vào một Custom TaskPane bên cạnh tài liệu Word (`ICustomTaskPaneConsumer`), không tách thành cửa sổ nổi rời (tự fallback về cửa sổ nổi nếu cần).
+- **Đa nhà cung cấp AI & Nhiều hồ sơ khóa:** Tự nhận diện và hỗ trợ Nvidia NIM (`nvapi-`), Groq (`gsk_`), Cerebras (`csk-`), OpenRouter (`sk-or-`), DeepSeek (`sk-`), Moonshot (`sk-`), Mistral, SambaNova, xAI (`xai-`), Fireworks (`fw_`), Together (`tgp_v1_`), GitHub Models, Gemini, Claude, OpenAI, dịch vụ bất kỳ dạng `https://host/v1|key` (hoặc URL nội bộ Ollama/LM Studio), và **DeepL** (`...:fx`/Pro) dùng riêng cho **Dịch thuật** (các nút LLM khác báo rõ giới hạn). Lưu nhiều khóa API cùng lúc và xổ xuống chọn nhanh ngay trong Cài đặt hoặc thẻ Công cụ AI khi bị quá tải.
+- **Thẻ Công cụ:** Section Bảng thêm nút màu viền (`BorderColorPicker`) và độ dày viền (`TableDrawBorderPenWeight`); bỏ nhóm Ngôn ngữ; Bullet và Numbering dùng nút có danh sách thả xuống (`BulletsGalleryWord`, `NumberingGalleryWord`).
+- **Thẻ Chuẩn hóa & Bảng điều khiển AI:** Nhóm Công cụ AI bỏ nút Từ đồng nghĩa, thêm **Dịch thuật** và **Hỏi AI**; bảng điều khiển thêm mục **Hỏi AI** (hỏi đáp/yêu cầu bằng ngôn ngữ tự nhiên, tùy chọn đính kèm vùng bôi đen, chèn tại con trỏ hoặc sao chép).
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 180, 11, 90, 495, 67, 110, 15). Kiểm tra COM trên Word thật (`real-word-check.bat`): toàn bộ 67 `idMso` hợp lệ, cùng các bài kiểm tra bảng gộp, căn đoạn, số trang 20/20, dấu thập phân 4/4.
+
+**Rev0.9.6.2** (01/12; Chưa thử trong Word thật) — Sửa lỗi nhận khóa API:
+- Khóa Gemini dùng tốt ở app khác nhưng Cài đặt báo "Không nhận dạng được nhà cung cấp". Add-in nay làm sạch khóa dán vào (bỏ khoảng trắng, xuống dòng, ký tự ẩn, dấu nháy, tiền tố kiểu `GEMINI_API_KEY=`).
+- Khóa không bắt đầu bằng `sk-ant-`, `AIza` hay `sk-` không bị từ chối nữa: nút **Kiểm tra** thử lần lượt Google Gemini, OpenAI, Anthropic Claude và dùng nhà cung cấp nhận khóa. Nếu cả ba từ chối, dòng báo lỗi nêu độ dài khóa, 3 ký tự đầu và lỗi của từng nhà cung cấp.
+- **Kiểm thử:** 13 bộ ALL PASS; TestAi thêm 17 kiểm tra (trượt 7 trên mã Rev0.9.6.1).
+
+**Rev0.9.6.1** (23/11; chưa thử qua Ribbon của bản cài) — Sửa theo ghi chú trên ảnh của người dùng khi thử Rev0.9.6:
+- **Thẻ Công cụ:** ô font dài hơn, hiện đủ tên font (ô tự làm `cbTlFont`, vì không chỉnh được bề rộng ô Font có sẵn của Word; tự cập nhật theo font tại con trỏ). Đổi chỗ Symbol và Equation. Thay nút Format Page Numbers bằng menu **Chèn số trang** có danh sách kiểu: đầu trang trái/giữa/phải, cuối trang trái/giữa/phải, "Trang X / Y" (tiếng Anh "Page X of Y"), xóa số trang, và Format Page Numbers ở cuối danh sách. Bỏ tên mọi nút, chỉ còn icon và chú thích khi rê chuột.
+- **Chèn số trang:** Word không có tên lệnh Ribbon cho menu Page Number (đã thử 19 tên trên Word thật), nên add-in tự chèn một đoạn riêng chứa trường PAGE (và NUMPAGES) trong đầu hoặc chân trang. Chọn kiểu khác thì thay số cũ; chân trang tự soạn có chữ khác (ví dụ "Chương 1 - Trang 32") giữ nguyên.
+- **My table:** Căn ô chữ thêm "Giữa" (Trái, Giữa, Hai bên).
+- **Dấu thập phân tự động:** ô bảng chỉ có số (ví dụ "100,0 %") trong tài liệu tiếng Việt từng bị đề xuất đổi sang 100.0, vì quanh số không có chữ và Word gán ngôn ngữ kiểm lỗi tiếng Anh cho cả tài liệu. Nay khi quanh số không đủ chữ, add-in xét chữ của cả hàng bảng, rồi cả tài liệu, trước khi dùng ngôn ngữ Word gán.
+- **Kiểm thử:** 13 bộ ALL PASS (thêm kiểm tra thẻ Công cụ trong TestRibbon và dấu thập phân trong TestReview). Hai công cụ thử trên Word thật trong `real-word-check.bat`: `RealWordPageNum` (20 kiểm tra) và `RealWordDecimal` (4 kiểm tra, trượt 3/4 trên mã Rev0.9.6, đúng lỗi người dùng gặp).
 # Rev0.9.6 — Giao diện tiếng Anh và nút đổi ngôn ngữ Việt, Anh
 
 1. **Nút Ngôn ngữ (VI | EN)** trên Ribbon, ở nhóm Cài đặt của thẻ Chuẩn hóa và ở thẻ Công cụ. Bấm một lần là đổi **ngay** Ribbon (nhãn nút, tên nhóm, tên thẻ, chú thích) và bảng điều khiển đang mở, **không cần mở lại Word**. Cũng chọn được ở **Cài đặt**, mục Giao diện (Ngôn ngữ giao diện).

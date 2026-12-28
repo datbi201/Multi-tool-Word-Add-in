@@ -1,4 +1,4 @@
-﻿// Kiểm thử bộ nhận diện của mục Chuẩn hóa (đối chiếu với bản demo JavaScript).
+// Kiểm thử bộ nhận diện của mục Chuẩn hóa (đối chiếu với bản demo JavaScript).
 using System;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
@@ -425,6 +425,24 @@ static class TR
             "12.5", "dùng ngôn ngữ Word gán khi chỉ có số và đơn vị");
         Eq(Detector.Detect("Áp suất 12,5 MPa", auto, () => tagged).Any(h => h.Issue.Cat == "num"), false,
             "ưu tiên chữ quanh số khi Word gán tiếng Anh cho cả tài liệu");
+        // Rev0.9.6.1: \u00F4 b\u1EA3ng ch\u1EC9 c\u00F3 "100,0 %" trong t\u00E0i li\u1EC7u ti\u1EBFng Vi\u1EC7t m\u00E0 Word g\u00E1n ti\u1EBFng Anh: tr\u01B0\u1EDBc \u0111\u00E2y b\u1ECB b\u00E1o \u0111\u1ED5i sang 100.0
+        var autoTbl = new ReviewOpts { NumStyle = "auto" }; autoTbl.NumTable = true;
+        var enTagOnly = new NumCtx { InTable = true, Language = (s0, e0) => "en" };
+        Eq(Detector.Detect("100,0 %", autoTbl, () => enTagOnly).Single(h => h.Issue.Cat == "num").Issue.Fixes[0].Plain, "100.0",
+            "kh\u00F4ng c\u00F3 v\u00F9ng r\u1ED9ng th\u00EC v\u1EABn theo ng\u00F4n ng\u1EEF Word g\u00E1n (t\u00E1i hi\u1EC7n l\u1ED7i c\u0169)");
+        var viRow = new NumCtx { InTable = true, Language = (s0, e0) => "en", Wider = () => "vi" };
+        Eq(Detector.Detect("100,0 %", autoTbl, () => viRow).Any(h => h.Issue.Cat == "num"), false,
+            "\u00F4 b\u1EA3ng ch\u1EC9 c\u00F3 s\u1ED1: h\u00E0ng v\u00E0 t\u00E0i li\u1EC7u ti\u1EBFng Vi\u1EC7t th\u1EAFng ng\u00F4n ng\u1EEF Word g\u00E1n ti\u1EBFng Anh, gi\u1EEF 100,0");
+        Eq(Detector.Detect("100.0 %", autoTbl, () => viRow).Single(h => h.Issue.Cat == "num").Issue.Fixes[0].Plain, "100,0",
+            "\u00F4 b\u1EA3ng ch\u1EC9 c\u00F3 s\u1ED1 d\u1EA5u M\u1EF9 trong t\u00E0i li\u1EC7u ti\u1EBFng Vi\u1EC7t: \u0111\u1EC1 xu\u1EA5t 100,0");
+        var enRow = new NumCtx { InTable = true, Language = (s0, e0) => "vi", Wider = () => "en" };
+        Eq(Detector.Detect("100,0 %", autoTbl, () => enRow).Single(h => h.Issue.Cat == "num").Issue.Fixes[0].Plain, "100.0",
+            "h\u00E0ng b\u1EA3ng ti\u1EBFng Anh: theo ti\u1EBFng Anh");
+        Eq(Detector.Detect("\u00C1p su\u1EA5t 12.5 MPa", auto, () => new NumCtx { Wider = () => "en" }).Single(h => h.Issue.Cat == "num").Issue.Fixes[0].Plain, "12,5",
+            "ch\u1EEF ngay quanh s\u1ED1 v\u1EABn \u0111\u01B0\u1EE3c \u01B0u ti\u00EAn h\u01A1n v\u00F9ng r\u1ED9ng");
+        Eq(Detector.TextLanguage("T\u1ED5ng c\u1ED9ng to\u00E0n c\u1EA7u 100,0 % 100,0 % 22,4 % To\u00E0n b\u1ED9 th\u1ECB tr\u01B0\u1EDDng to\u00E0n c\u1EA7u t\u0103ng tr\u01B0\u1EDFng \u0111\u1ED3ng pha"), "vi", "TextLanguage: h\u00E0ng b\u1EA3ng ti\u1EBFng Vi\u1EC7t");
+        Eq(Detector.TextLanguage("The total of the global market is shown in the table for each region and year"), "en", "TextLanguage: c\u00E2u ti\u1EBFng Anh");
+        Eq(Detector.TextLanguage("100,0 % 22,4 % SOFC MW"), "", "TextLanguage: ch\u1EC9 c\u00F3 s\u1ED1 v\u00E0 k\u00FD hi\u1EC7u th\u00EC kh\u00F4ng \u0111o\u00E1n");
         Eq(Detector.Detect("The load is 1\u202F234.50 N.", auto, null).Any(h => h.Issue.Cat == "num"), false,
             "giữ số đúng theo nhóm khoảng trắng SI");
         Eq(Detector.Detect("The load is 1\u202F234,50 N.", auto, null).Single(h => h.Issue.Cat == "num").Issue.Fixes[0].Plain,

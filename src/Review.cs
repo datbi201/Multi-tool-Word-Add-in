@@ -64,7 +64,9 @@ namespace TroLyKyThuat
 
     public sealed class Hit { public int S, E; public Issue Issue; }
 
-    public sealed class NumCtx { public bool Heading, InTable, NumericCell; public Func<int, int, string> Language; }
+    /// <summary>Ngữ cảnh của đoạn đang rà soát. Language: ngôn ngữ kiểm lỗi Word gán cho khoảng chữ. Wider (Rev0.9.6.1): ngôn ngữ đoán từ chữ của vùng rộng hơn
+    /// (cả hàng bảng, rồi cả tài liệu), dùng khi quanh số không đủ chữ, trước khi dùng ngôn ngữ Word gán (Word hay gán tiếng Anh cho văn bản tiếng Việt).</summary>
+    public sealed class NumCtx { public bool Heading, InTable, NumericCell; public Func<int, int, string> Language; public Func<string> Wider; }
 
     public sealed class ReviewStats { public int AutoText, OkNum; }
 
@@ -549,7 +551,36 @@ namespace TroLyKyThuat
             }
             if (vi >= en + 2) return "vi";
             if (en >= vi + 2) return "en";
+            // Rev0.9.6.1: ô bảng chỉ có số (ví dụ "100,0 %") không có chữ quanh số. Trước đây rơi thẳng xuống ngôn ngữ Word gán,
+            // mà Word thường gán tiếng Anh cho cả tài liệu tiếng Việt, nên số Việt bị báo đổi sang dấu Mỹ. Nay xét chữ của hàng bảng và cả tài liệu trước.
+            if (context.Wider != null)
+            {
+                string wide = context.Wider();
+                if (wide == "vi" || wide == "en") return wide;
+            }
             return context.Language == null ? "" : context.Language(left, right);
+        }
+
+        static readonly HashSet<string> EnglishFunctionWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "the", "of", "and", "to", "in", "is", "are", "was", "were", "for", "on", "with", "as", "by", "that", "this",
+            "be", "from", "at", "an", "or", "it", "which", "has", "have", "not", "can", "will", "shall", "into", "than"
+        };
+
+        /// <summary>Ngôn ngữ chủ đạo của một đoạn chữ dài (hàng bảng, tài liệu): đếm từ có dấu tiếng Việt và hư từ tiếng Anh.
+        /// Trả "vi", "en", hoặc "" khi không rõ (ít chữ hoặc hai thứ tiếng xấp xỉ nhau).</summary>
+        public static string TextLanguage(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int vi = 0, en = 0;
+            foreach (Match w in ContextWord.Matches(text.Normalize(NormalizationForm.FormC)))
+            {
+                if (ViMarks.IsMatch(w.Value)) vi++;
+                else if (EnglishFunctionWords.Contains(w.Value)) en++;
+            }
+            if (vi >= 3 && vi >= 2 * en) return "vi";
+            if (en >= 3 && en >= 2 * vi) return "en";
+            return "";
         }
 
         static string FmtVal(ParsedNumber p, ReviewOpts o, string style)

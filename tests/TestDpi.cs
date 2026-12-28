@@ -178,7 +178,7 @@ static class TestDpi
         var minus = (Button)form.Controls.Find("ZoomOut", true)[0];
         var plus = (Button)form.Controls.Find("ZoomIn", true)[0];
         Tr(minus.Parent == plus.Parent && minus.Parent.Parent.Dock == DockStyle.Top, name + ": có đủ nút thu/phóng");
-        var tab = form.Controls.Count > 0 ? form.Controls[0] as TabControl : null;
+        var tab = FindTabControl(form);
         if (tab != null) tab.SelectedIndex = 1;
         int selected = tab == null ? -1 : tab.SelectedIndex;
         Send(form, 192, form.Bounds);
@@ -189,6 +189,18 @@ static class TestDpi
         DpiUtil.SetZoom(form, 100);
         Near(form.Font.SizeInPoints, font200, 0.05, name + ": khôi phục 100% ở DPI 200%");
 
+    }
+
+    static TabControl FindTabControl(Control parent)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            TabControl tc = c as TabControl;
+            if (tc != null) return tc;
+            TabControl sub = FindTabControl(c);
+            if (sub != null) return sub;
+        }
+        return null;
     }
 
     static void TestZoomButtons()
@@ -255,15 +267,16 @@ static class TestDpi
         Eq(badMn, 0, "Bảng điều khiển: không điều khiển nào chứa & mà còn bật phím tắt");
         Eq(badTr, 0, "Bảng điều khiển: mọi Label và nút dùng GDI TextRenderer (UseCompatibleTextRendering = false)");
 
-        // thẻ Công cụ AI
+        // thẻ Công cụ AI và thẻ Cài đặt tích hợp
         TabControl tc = null;
-        foreach (Control c in all) { var t = c as TabControl; if (t != null && t.TabPages.Count == 3) tc = t; }
-        Tr(tc != null, "tìm thấy TabControl chính của Bảng điều khiển");
+        foreach (Control c in all) { var t = c as TabControl; if (t != null && t.TabPages.Count == 4) tc = t; }
+        Tr(tc != null, "tìm thấy TabControl chính của Bảng điều khiển (4 thẻ gồm Cài đặt)");
         if (tc != null)
         {
-            bool hasAi = false, hasOld = false;
-            foreach (TabPage tp in tc.TabPages) { if (tp.Text == "Công cụ AI") hasAi = true; if (tp.Text == "Viết lại" || tp.Text == "Văn phong" || tp.Text == "Ngữ pháp" || tp.Text == "Thuật ngữ") hasOld = true; }
+            bool hasAi = false, hasSet = false, hasOld = false;
+            foreach (TabPage tp in tc.TabPages) { if (tp.Text == "Công cụ AI") hasAi = true; if (tp.Text == "Cài đặt") hasSet = true; if (tp.Text == "Viết lại" || tp.Text == "Văn phong" || tp.Text == "Ngữ pháp" || tp.Text == "Thuật ngữ") hasOld = true; }
             Tr(hasAi, "thẻ đã đổi tên thành Công cụ AI");
+            Tr(hasSet, "TaskPane tích hợp sẵn thẻ Cài đặt");
             Tr(!hasOld, "không còn thẻ độc lập Viết lại, Văn phong, Ngữ pháp");
         }
         CheckBox cw = null, cd = null; ComboBox cl = null, tools = null; GroupBox gm = null;
@@ -289,10 +302,11 @@ static class TestDpi
             Eq(cl.Items[1].ToString().StartsWith("Tiếng Anh"), true, "ngôn ngữ thứ hai là tiếng Anh");
         }
         Tr(gm == null, "bỏ nhóm Vị trí chèn để chỉ thay vùng chọn");
-        Tr(tools != null && tools.Items.Count == 5 &&
+        Tr(tools != null && tools.Items.Count == 6 &&
             tools.Items[0].ToString() == "Thuật ngữ" && tools.Items[1].ToString() == "Văn phong" &&
             tools.Items[2].ToString() == "Ngữ pháp" && tools.Items[3].ToString() == "Từ đồng nghĩa" &&
-            tools.Items[4].ToString() == "Viết lại và Dịch", "một thẻ Công cụ AI có đủ năm nhóm chức năng");
+            tools.Items[4].ToString() == "Viết lại và Dịch" && tools.Items[5].ToString() == "Hỏi AI",
+            "một thẻ Công cụ AI có đủ sáu nhóm chức năng (gồm Hỏi AI)");
 
         // Use a deterministic missing-key state without touching the user's settings.
         var settingsField = typeof(PaneForm).GetField("st", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -304,7 +318,7 @@ static class TestDpi
         {
             tc.SelectedTab = tc.TabPages[2];
             var notice = (Label)pane.Controls.Find("AiKeyNotice", true)[0];
-            var routes = new[] { "term", "style", "gram", "syn", "ai" };
+            var routes = new[] { "term", "style", "gram", "syn", "ai", "ask" };
             for (int i = 0; i < routes.Length; i++)
             {
                 tools.SelectedIndex = i;
@@ -372,10 +386,61 @@ static class TestDpi
         set.Dispose();
     }
 
+    static void TestTaskPaneStackAndLag()
+    {
+        string prevLang = Lang.Current;
+        var host = new TaskPaneHost(null, false);
+        using (var form = new Form { Width = 520, Height = 860 })
+        {
+            host.Dock = DockStyle.Fill;
+            form.Controls.Add(host);
+            form.Show();
+            Application.DoEvents();
+            host.ShowAndFocus("settings", false);
+            Application.DoEvents();
+
+            var scField = typeof(TaskPaneHost).GetField("settingsCtrl", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var sc = (SettingsControl)scField.GetValue(host);
+            Tr(sc != null, "TaskPaneHost nhúng SettingsControl");
+
+            var popM = typeof(SettingsControl).GetMethod("PopulateModelList", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var models = new System.Collections.Generic.List<string>(400);
+            for (int i = 0; i < 400; i++) models.Add("provider/model-" + i);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            popM.Invoke(sc, new object[] { models, "provider/model-42" });
+            sw.Stop();
+            var cbModel = (ComboBox)typeof(SettingsControl).GetField("cbAiModel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(sc);
+            Eq(cbModel.Items.Count, 400, "nạp 400 model vào danh sách đủ số lượng");
+            Tr(sw.ElapsedMilliseconds < 2000, "nạp 400 model nhanh (" + sw.ElapsedMilliseconds + " ms)");
+
+            try
+            {
+                Lang.Set(Lang.En);
+                host.ApplyLanguage();
+                Application.DoEvents();
+                Lang.Set(Lang.Vi);
+                host.ApplyLanguage();
+                Application.DoEvents();
+                Tr(!Lang.IsRefreshing, "ApplyLanguage chuyển ngữ qua lại khi đang mở Cài đặt không bị lặp đệ quy");
+            }
+            finally { Lang.Set(prevLang); }
+
+            sw.Restart();
+            foreach (int w in new[] { 690, 420, 580, 360, 500 })
+            {
+                form.Width = w;
+                Application.DoEvents();
+            }
+            sw.Stop();
+            Tr(sw.ElapsedMilliseconds < 3000, "co giãn liên tiếp TaskPane + Settings nhanh (" + sw.ElapsedMilliseconds + " ms)");
+        }
+        host.Dispose();
+    }
+
     static int Main()
     {
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
-        using (DpiUtil.EnterPerMonitorV2()) { RunAllTests(); TestZoomButtons(); TestUiHygiene(); }
+        using (DpiUtil.EnterPerMonitorV2()) { RunAllTests(); TestZoomButtons(); TestUiHygiene(); TestTaskPaneStackAndLag(); }
         Console.WriteLine(fails == 0 ? "ALL PASS (" + total + ")" : "FAILED " + fails + " / " + total);
         return fails;
     }

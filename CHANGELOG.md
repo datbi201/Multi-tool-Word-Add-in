@@ -2,6 +2,49 @@
 
 Mỗi bản nằm trong một thư mục riêng, ví dụ `Rev0.1`. Bản mới không ghi đè bản cũ.
 
+## Rev0.9.6.6 (2026-12-15)
+- **Chọn nhà cung cấp ngay từ đầu thay cho việc tự dò (theo quyết định của người dùng 15/12):** sau lần thử Rev0.9.6.5 với khóa third party trần, chương trình dò OpenAI/DeepSeek/Moonshot rồi báo lỗi, vì khóa của cổng trung gian chỉ dùng được ở địa chỉ cổng của nó.
+  - Cài đặt (`SettingsForm`): thêm ô **Nhà cung cấp** (tự nhận dạng, các nhà cung cấp chính, DeepL, Cổng tùy chỉnh) và ô **Địa chỉ cổng** (chỉ bật với Cổng tùy chỉnh); ô theo hồ sơ khóa đang chọn.
+  - Lõi (`AiClient`): `ProviderChoices()` và `ListModelsForProvider()`: đã chọn nhà cung cấp thì chỉ hỏi đúng nơi đó, Cổng tùy chỉnh bắt buộc có địa chỉ; để trống thì giữ chế độ tự nhận dạng cũ. Chuỗi mới có bản tiếng Anh trong `LangData`.
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 193, 11, 90, 495, 67, 115, 15); `TestAi` thêm 6 kiểm tra. Chưa thử trong Word thật (chưa nhìn bố cục ô mới ở DPI thật); chưa thử với cổng third party thật.
+## Rev0.9.6.5 (2026-12-15)
+- **Sửa lỗi kết nối khi dùng khóa API của cổng third party (reseller/gateway) bị báo "not an OpenRouter API key":**
+  - Nguyên nhân gốc: khóa dạng `sk-...` không phải `sk-or-` được dò song song với OpenAI/DeepSeek/Moonshot/OpenRouter và lấy nhà cung cấp trả OK đầu tiên; `GET /models` của OpenRouter là công khai nên khóa nào cũng "thành công", khóa bị học và lưu nhầm thành OpenRouter, đến lúc gọi chat mới bị từ chối.
+  - Khắc phục (`AiClient`): OpenRouter (host mặc định) chỉ được nhận khi qua điểm cuối cần khóa `/key`; bỏ OpenRouter khỏi danh sách dò khóa `sk-`; nhà cung cấp có tiền tố cố định (OpenRouter, Groq, Nvidia...) đã lưu hoặc đã học mà khóa không khớp tiền tố và không có URL riêng thì bị bỏ qua (tự dò lại); URL cổng tùy chỉnh dán thiếu `/v1` tự thử thêm `/v1` cho cả tải model lẫn chat và lưu địa chỉ đúng; thêm `User-Agent` cho mọi yêu cầu (nhiều cổng sau Cloudflare/WAF chặn yêu cầu không có UA); lỗi 401/403 trên máy chủ mặc định kèm gợi ý nhập `https://địa-chỉ-cổng/v1|khóa`.
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 187, 11, 90, 495, 67, 115, 15); `TestAi` thêm 7 kiểm tra (khóa third party không thành OpenRouter, OpenRouter thật vẫn nhận, cổng thiếu `/v1` tự sửa). Chưa thử trong Word thật; chưa thử với cổng third party thật (chỉ giả lập HTTP).
+- Cách dùng khóa third party: nhập `https://địa-chỉ-cổng/v1|khóa` vào ô Khóa API, bấm Kiểm tra rồi Kiểm tra & Lưu. Chỉ nhập khóa trần thì chương trình chỉ thử các nhà cung cấp chính thức.
+## Rev0.9.6.4 (2026-12-12)
+- **Sửa lỗi văng Word do tràn ngăn xếp (`0xc00000fd` ở `USER32.dll` / `TextShaping.dll`) khi lưu khóa AI / nạp model / chuyển hồ sơ:**
+  - Nguyên nhân gốc: `Lang.RefreshCombo` gọi `ComboBox.RefreshItems()` làm phát sinh `SelectedIndexChanged` trên `cbAiProfile` (`OnProfilePicked`) và `cbActiveKey` (`OnActiveKeyChanged`), gọi ngược lại `onSaved()` -> `ApplyLanguage()` -> `Lang.Apply()`, tạo vòng lặp đệ quy vô hạn ngay sau khi lưu/chọn khóa (tái hiện 100% ngoài Word trước khi sửa).
+  - Khắc phục (`Lang`, `SettingsForm`, `PaneText`, `PaneForm`): gắn cờ `Lang.IsRefreshing`; bỏ qua `RefreshItems()` đối với ComboBox có toàn mục `Raw = true` (như danh sách 300+ model); chặn kích hoạt lại khi cùng `ApiProfileId`; khóa chống đệ quy `OnEmbeddedSettingsSaved`; và cho `langTimer` chỉ áp dụng ngôn ngữ khi `Lang.Current` thực sự thay đổi.
+- **Giảm giật lag giao diện TaskPane Cài đặt & tăng tốc quét model (`SettingsForm`, `PaneForm`, `AiClient`):**
+  - Bọc `SuspendLayout`/`ResumeLayout` khi dựng `SettingsControl` và `TaskPaneHost`, bọc `BeginUpdate`/`EndUpdate` khi nạp danh sách hồ sơ/model, và thêm khóa chống lặp + kiểm tra kích thước thay đổi cho `Reflow()`.
+  - Tối ưu `AiClient.ProbeMany`: thức dậy và trả kết quả ngay khi nhà cung cấp đầu tiên phản hồi OK thay vì chờ hết timeout 10 giây của mọi luồng; bật `GZip/Deflate` cho phản hồi `/v1/models` và khử trùng lặp model O(N) bằng `HashSet`.
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 180, 11, 90, 495, 67, 115, 15 — thêm `TestTaskPaneStackAndLag` trong `TestDpi`); `real-word-check.bat` 67/67 `idMso` hợp lệ, `RealWordPageNum` 20/20, `RealWordDecimal` 4/4. Chưa thử qua bản cài trong Word thật (do Word đang mở).
+
+## Rev0.9.6.3 (2026-12-11)
+- **TaskPane gắn trong Word (hợp nhất Bảng điều khiển & Cài đặt):** Triển khai `ICustomTaskPaneConsumer` (`CTPFactoryAvailable` bằng `IntPtr` tránh lỗi CLR marshaler) + `TaskPaneHost` (`UserControl` ComVisible) để gắn trực tiếp cả Bảng điều khiển (Chuẩn hóa kỹ thuật, Phương trình, Công cụ AI) và thẻ **Cài đặt** vào một Custom TaskPane bên cạnh cửa sổ Word (hỗ trợ nhiều cửa sổ Word SDI, tự fallback sang `PaneForm` nếu môi trường không cấp `ICTPFactory`).
+- **Đa nhà cung cấp API & Nhiều hồ sơ khóa (`AiClient`, `Settings`, `SettingsForm`, `PaneText`):**
+  - Sửa lỗi đụng độ tiền tố `sk-` (tự thử tiếp DeepSeek, Moonshot, OpenRouter nếu OpenAI trả 401), sửa lỗi `Complete` không đọc `ApiProvider`/`ApiBaseUrl` đã lưu sau khi mở lại Word, và chuẩn hóa bảng `ProviderSpec` hỗ trợ thêm Nvidia NIM (`nvapi-`), Groq (`gsk_`), Cerebras (`csk-`), OpenRouter (`sk-or-`), xAI (`xai-`), Fireworks (`fw_`), Together (`tgp_v1_`), GitHub Models, DeepSeek, Moonshot, Mistral, SambaNova, cùng cú pháp `https://host/v1|key` (hoặc URL nội bộ Ollama/LM Studio). Lọc bỏ model embedding/audio/image/sinh học và ưu tiên model chat/`:free`.
+  - Hỗ trợ khóa **DeepL** (`...:fx` Free và UUID Pro) theo phương án B: kiểm tra qua `/v2/usage`, dùng được cho **Dịch thuật** (`/v2/translate`, giữ chuẩn hóa số và đơn vị), còn các tác vụ cần LLM (Viết lại, Văn phong, Ngữ pháp, Thuật ngữ, Hỏi AI) trả thông báo rõ giới hạn của khóa DeepL.
+  - Lưu nhiều hồ sơ khóa API (mã hóa DPAPI trong `ApiProfilesEnc`) kèm danh sách chọn nhanh trong cả Cài đặt và đầu thẻ Công cụ AI để đổi ngay sang khóa khác khi gặp giới hạn tốc độ/quá tải.
+- **Thẻ Công cụ (`tabTools`):** Nhóm Bảng thêm nút chọn màu viền (`BorderColorPicker`) và độ dày viền (`TableDrawBorderPenWeight`); bỏ nhóm Ngôn ngữ (`btnLangT`); thay `Bullets`/`Numbering` bằng `BulletsGalleryWord`/`NumberingGalleryWord` có danh sách thả xuống.
+- **Thẻ Chuẩn hóa & Bảng điều khiển AI:** Nhóm Công cụ AI bỏ nút `Từ đồng nghĩa` (`btnSyn`), thêm **Dịch thuật** (`btnTranslate`) và **Hỏi AI** (`btnAskAi`); bảng điều khiển thêm mục **Hỏi AI** cho hỏi đáp/yêu cầu bằng ngôn ngữ tự nhiên (tùy chọn đính kèm đoạn đang chọn, chèn tại con trỏ một bước Undo hoặc sao chép).
+- **Kiểm thử:** 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 180, 11, 90, 495, 67, 110, 15). Kiểm tra COM trên Word thật (`real-word-check.bat`): 67/67 `idMso` hợp lệ, bảng gộp, căn đoạn, số trang 20/20, dấu thập phân 4/4. Chưa thử qua bản cài trong Word thật (do Word đang mở).
+
+## Rev0.9.6.2 (2026-12-01)
+- Lỗi người dùng báo: khóa Gemini dùng tốt ở app khác, nhưng Cài đặt của add-in báo "Không nhận dạng được nhà cung cấp". Nguyên nhân: add-in chỉ nhận khóa theo tiền tố `sk-ant-`, `AIza`, `sk-` và từ chối ngay, không thử kết nối; khóa dán vào có ký tự ẩn ở đầu (BOM, zero-width) cũng bị từ chối. AI Voice Typer nhận được vì nó thử lần lượt các nhà cung cấp khi gặp khóa lạ.
+- Sửa (`AiClient`): `NormalizeKey` bỏ khoảng trắng, xuống dòng, ký tự ẩn, dấu nháy, tiền tố dạng `TÊN=` và `Bearer`. Khóa dạng lạ thì nút Kiểm tra thử lần lượt Gemini, OpenAI, Claude; báo lỗi nêu độ dài khóa, 3 ký tự đầu và lỗi của từng nhà cung cấp (không lộ khóa). Các lời gọi sau dùng nhà cung cấp đã dò được trong phiên; khi mở lại Word thì suy theo tên model đã lưu (`gemini-*`, `claude-*`, `gpt-*`, `o1`...).
+- Kiểm thử: 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 154, 11, 83, 495, 67, 108, 15). TestAi thêm 17 kiểm tra; chạy cùng bộ đó với mã Rev0.9.6.1 thì trượt 7. Chưa thử trong Word thật với khóa thật.
+
+## Rev0.9.6.1 (2026-11-23)
+- Thẻ Công cụ theo ảnh người dùng: ô font tự làm `cbTlFont` (sizeString dài, danh sách font đã cài, tự làm mới theo font tại con trỏ qua bộ đếm giờ 400 ms) thay ô Font hẹp của Word; đổi chỗ Symbol (thành nút lớn) và Equation; menu `mnuPgNum` "Chèn số trang" thay nút PageNumberFormat đứng riêng; mọi nút trên thẻ có showLabel="false".
+- Chèn số trang (`WordLayout.InsertPageNumber`): Word không có idMso cho menu Page Number (thử 19 tên trên Word thật). Mỗi kiểu chèn một đoạn riêng chỉ chứa trường PAGE (và NUMPAGES cho Trang X / Y), căn trái/giữa/phải. Không dùng PageNumbers.Delete vì thử trên Word thật thấy nó xóa cả trường PAGE trong chân trang tự soạn. Nhận đoạn số trang theo trường PAGE và chữ còn lại sau khi bỏ chữ số (Word trả kết quả trường PAGE rỗng trong đầu, chân trang).
+- My table: Căn ô chữ thêm Giữa (`txtAlC`, TextAlign = 1).
+- Dấu thập phân tự động: `NumCtx.Wider` xét chữ cả hàng bảng rồi cả tài liệu (`Detector.TextLanguage`) khi quanh số thiếu chữ, trước ngôn ngữ Word gán. Tái hiện trên Word thật: mã Rev0.9.6 đề xuất 100,0 → 100.0 trong tài liệu tiếng Việt gán en-US; mã mới giữ 100,0 và vẫn đề xuất 100.0 cho tài liệu tiếng Anh.
+- Kiểm thử: 13 bộ ALL PASS (180, 8654, 326, 313, 168, 131, 137, 11, 83, 495, 67, 108, 15). Trên Word thật: RealWordPageNum 20/20, RealWordDecimal 4/4. Chưa thử qua Ribbon của bản cài.
+- 01/12: người dùng xác nhận bản cài Rev0.9.6.1 chạy tốt trong Word thật.
+
 ## Rev0.9.6 (2026-11-20)
 
 - Thêm giao diện tiếng Anh và nút đổi ngôn ngữ Việt, Anh (Ribbon, Cài đặt, bảng điều khiển, hộp chọn màu, thông báo kết quả). Đổi ngay không cần mở lại Word. Mặc định tiếng Việt.

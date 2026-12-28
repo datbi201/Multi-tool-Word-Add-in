@@ -1,4 +1,4 @@
-﻿// Trợ lý Kỹ thuật - Rev0.9.3: module Dàn trang (chuẩn hóa trang, chuẩn hóa đoạn văn, thêm trang ngang/dọc xen giữa văn bản).
+// Trợ lý Kỹ thuật - Rev0.9.3: module Dàn trang (chuẩn hóa trang, chuẩn hóa đoạn văn, thêm trang ngang/dọc xen giữa văn bản).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -256,6 +256,119 @@ namespace TroLyKyThuat
             });
 
             return "Đã thêm 1 trang khổ " + (landscape ? "ngang" : "dọc") + " ngay dưới trang hiện tại; các trang bên dưới giữ nguyên khổ " + (curOrient == 1 ? "ngang" : "dọc") + ".";
+        }
+
+        /// <summary>Rev0.9.6.1: chèn số trang cho phần (section) chứa con trỏ. Word không có tên lệnh Ribbon cho menu Page Number (đã thử trên Word thật),
+        /// nên add-in tự làm: mỗi kiểu là một đoạn riêng trong đầu hoặc chân trang chỉ chứa số trang (trường PAGE, và NUMPAGES cho "Trang X / Y"), căn trái, giữa hoặc phải.
+        /// Không dùng PageNumbers của Word: thử trên Word thật cho thấy xóa PageNumbers xóa cả trường PAGE trong chân trang tự soạn của người dùng.
+        /// Chọn kiểu mới thì các đoạn chỉ gồm số trang cũ của phần đó được thay; đoạn có chữ khác (ví dụ "Chương 1 - Trang 32") giữ nguyên.</summary>
+        public string InsertPageNumber(string kind, bool english)
+        {
+            if (!HasDocument()) throw new UserMsg("Chưa có tài liệu Word nào đang mở.");
+            dynamic sec = app.Selection.Sections.Item(1);
+            dynamic header = sec.Headers.Item(1), footer = sec.Footers.Item(1);   // wdHeaderFooterPrimary
+            string msg = "";
+            WordTables.Fast((object)app, kind == "pgRemove" ? "Xóa số trang" : "Chèn số trang", delegate
+            {
+                RemovePageNumberParagraphs(header);
+                RemovePageNumberParagraphs(footer);
+                switch (kind)
+                {
+                    case "pgTopL": InsertPageParagraph(header, 0, true, null); msg = "Đã chèn số trang ở đầu trang, bên trái."; break;
+                    case "pgTopC": InsertPageParagraph(header, 1, true, null); msg = "Đã chèn số trang ở đầu trang, ở giữa."; break;
+                    case "pgTopR": InsertPageParagraph(header, 2, true, null); msg = "Đã chèn số trang ở đầu trang, bên phải."; break;
+                    case "pgBotL": InsertPageParagraph(footer, 0, false, null); msg = "Đã chèn số trang ở cuối trang, bên trái."; break;
+                    case "pgBotC": InsertPageParagraph(footer, 1, false, null); msg = "Đã chèn số trang ở cuối trang, ở giữa."; break;
+                    case "pgBotR": InsertPageParagraph(footer, 2, false, null); msg = "Đã chèn số trang ở cuối trang, bên phải."; break;
+                    case "pgBotXY":
+                        InsertPageParagraph(footer, 1, false, english ? new[] { "Page ", " of " } : new[] { "Trang ", " / " });
+                        msg = english ? "Đã chèn số trang dạng Page X of Y ở cuối trang, ở giữa." : "Đã chèn số trang dạng Trang X / Y ở cuối trang, ở giữa.";
+                        break;
+                    default: msg = "Đã xóa số trang của phần chứa con trỏ."; break;
+                }
+            });
+            return msg;
+        }
+
+        static readonly System.Text.RegularExpressions.Regex PurePageNumber = new System.Text.RegularExpressions.Regex(
+            @"^(?:(?:Trang|Page)\s*)?(?:(?:/|of)\s*)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        /// <summary>Chữ của đoạn (sau khi bỏ chữ số) chỉ còn "Trang /", "Page of" hoặc rỗng: đoạn chỉ gồm số trang ("5", "Trang 3 / 10", "Page 3 of 10").
+        /// Bỏ chữ số vì trong đầu, chân trang Word thường trả kết quả trường PAGE là rỗng (đã thấy trên Word thật). Đoạn có chữ khác (ví dụ "Chương 1 - Trang 32") là chân trang tự soạn, giữ nguyên.
+        /// Khi dùng trên Word, phải kèm điều kiện đoạn có trường PAGE.</summary>
+        public static bool IsPurePageNumberText(string text)
+        {
+            string t = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"\d", "");
+            t = t.Trim('\r', '\n', '\a', ' ', ' ', '\t');
+            return PurePageNumber.IsMatch(t);
+        }
+
+        static int PageFieldCount(dynamic range)
+        {
+            int n = 0;
+            try { foreach (dynamic fd in range.Fields) { if ((int)fd.Type == 33) n++; } } catch { }   // wdFieldPage
+            return n;
+        }
+
+        static bool IsBlank(dynamic hf)
+        {
+            string t = ((string)hf.Range.Text ?? "").Trim('\r', '\n', '\a', ' ', ' ', '\t');
+            return t.Length == 0 && (int)hf.Range.Fields.Count == 0;
+        }
+
+        /// <summary>Xóa các đoạn chỉ gồm số trang (có trường PAGE, chữ còn lại chỉ là "Trang /" hoặc "Page of"). Đoạn có chữ khác giữ nguyên.
+        /// Xóa cả dấu đoạn để không để lại dòng trống; đoạn duy nhất thì chỉ xóa nội dung.</summary>
+        static void RemovePageNumberParagraphs(dynamic hf)
+        {
+            try
+            {
+                dynamic ps = hf.Range.Paragraphs;
+                for (int i = (int)ps.Count; i >= 1; i--)
+                {
+                    ps = hf.Range.Paragraphs;
+                    int n = (int)ps.Count;
+                    if (i > n) continue;
+                    dynamic pr = ps.Item(i).Range;
+                    if (PageFieldCount(pr) == 0 || !IsPurePageNumberText((string)pr.Text)) continue;
+                    dynamic del = pr.Duplicate;
+                    if (n == 1) del.SetRange((int)pr.Start, (int)pr.End - 1);                       // đoạn duy nhất: giữ dấu đoạn
+                    else if (i == n) del.SetRange((int)ps.Item(i - 1).Range.End - 1, (int)pr.End - 1);   // đoạn cuối: xóa từ dấu đoạn trước tới hết nội dung
+                    // đoạn đầu hoặc giữa: xóa cả đoạn kèm dấu đoạn (pr nguyên vẹn)
+                    del.Delete();
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>Thêm một đoạn số trang: đầu trang thì đặt trên cùng, chân trang thì đặt dưới cùng; đầu/chân trang trống thì dùng luôn đoạn có sẵn.
+        /// around = null: chỉ số trang; around = {"Trang ", " / "}: "Trang X / Y" bằng trường PAGE và NUMPAGES.</summary>
+        static void InsertPageParagraph(dynamic hf, int align, bool atTop, string[] around)
+        {
+            bool blank = IsBlank(hf);
+            if (!blank)
+            {
+                if (atTop) hf.Range.InsertParagraphBefore();
+                else hf.Range.InsertParagraphAfter();
+            }
+            Func<dynamic> para = delegate { return atTop ? hf.Range.Paragraphs.First : hf.Range.Paragraphs.Last; };
+            dynamic p = para();
+            if (blank) { dynamic c = p.Range.Duplicate; c.SetRange((int)p.Range.Start, (int)p.Range.End - 1); c.Text = ""; }
+            para().Alignment = align;   // 0 trái, 1 giữa, 2 phải
+            Func<dynamic> atEnd = delegate
+            {
+                dynamic r = para().Range;
+                dynamic x = r.Duplicate;
+                int pos = (int)r.End - 1;
+                x.SetRange(pos, pos);
+                return x;
+            };
+            if (around != null) atEnd().InsertAfter(around[0]);
+            hf.Range.Fields.Add(atEnd(), 33);                 // wdFieldPage
+            if (around != null)
+            {
+                atEnd().InsertAfter(around[1]);
+                hf.Range.Fields.Add(atEnd(), 26);             // wdFieldNumPages
+            }
         }
 
         static string Fmt(double v) { return v.ToString("0.##", CultureInfo.CurrentCulture); }

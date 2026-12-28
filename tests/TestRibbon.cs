@@ -57,12 +57,13 @@ static class TRB
         var lang = tabNorm.SelectSingleNode("r:group[@id='grpLang']", ns);
         Eq(lang.Attributes["label"].Value, "Công cụ AI", "Ribbon đổi tên nhóm Công cụ AI");
         var aiButtons = lang.SelectNodes("r:button|r:box/r:button", ns);
-        Eq(aiButtons.Count, 5, "Ribbon có đúng năm nút AI");
+        Eq(aiButtons.Count, 6, "Ribbon có đúng sáu nút AI");
         foreach (System.Xml.XmlNode button in aiButtons)
             Eq(button.Attributes["size"] == null || button.Attributes["size"].Value == "normal", true, "Ribbon nút AI nhỏ");
-        foreach (string id in new[] { "btnAiTools", "btnStyle", "btnGram", "btnSyn", "btnTerm" })
+        foreach (string id in new[] { "btnTerm", "btnStyle", "btnGram", "btnAiTools", "btnTranslate", "btnAskAi" })
             Eq(lang.SelectSingleNode("r:button[@id='" + id + "']", ns) != null, true,
-                "Ribbon: lối mở công cụ ngôn ngữ " + id);
+                "Ribbon: lối mở công cụ AI " + id);
+        Eq(lang.SelectSingleNode("r:button[@id='btnSyn']", ns) == null, true, "Ribbon: đã bỏ nút Từ đồng nghĩa khỏi nhóm Công cụ AI");
 
         // Mọi id duy nhất
         var allIds = new System.Collections.Generic.Dictionary<string, bool>();
@@ -104,12 +105,12 @@ static class TRB
     static readonly string[] VerifiedMso = {
         "FormatPainter", "Font", "FontSize", "Bold", "Italic", "Underline", "Strikethrough", "Subscript", "Superscript",
         "FontColorPicker", "TextHighlightColorPicker", "ChangeCase", "ClearFormatting",
-        "Bullets", "Numbering", "MultilevelListGallery", "IndentDecrease", "IndentIncrease", "ParagraphMarks",
+        "BulletsGalleryWord", "NumberingGalleryWord", "MultilevelListGallery", "IndentDecrease", "IndentIncrease", "ParagraphMarks",
         "AlignLeft", "AlignCenter", "AlignRight", "AlignJustify", "LineSpacingMenu", "ParagraphDialog",
         "PageSetupDialog", "PageSizeGallery", "PageOrientationGallery", "ColumnsDialog", "BreaksGallery", "BordersShadingDialog", "PageNumberFormat",
         "SymbolInsertGallery", "ShapesInsertGallery", "SmartArtInsert", "CaptionInsert", "CrossReferenceInsert", "TextBoxInsertGallery", "EquationInsertGallery",
         "PicturesCompress", "PictureCrop", "ZoomOnePage", "ZoomTwoPages", "ZoomPageWidth",
-        "TableInsertGallery", "ShadingColorPicker", "TableBordersMenu", "TextDirectionGallery", "TableRowsDistribute", "TableColumnsDistribute", "TableRepeatHeaderRows",
+        "TableInsertGallery", "ShadingColorPicker", "TableBordersMenu", "BorderColorPicker", "TableDrawBorderPenWeight", "TextDirectionGallery", "TableRowsDistribute", "TableColumnsDistribute", "TableRepeatHeaderRows",
         "SplitCells", "TableSplitTable", "MergeCells", "ConvertTextToTable", "TableAutoFitMenu", "TableFormulaDialog",
         "TableCellAlignTopLeft", "TableCellAlignTopCenter", "TableCellAlignTopRight",
         "TableCellAlignMiddleLeft", "TableCellAlignMiddleCenter", "TableCellAlignMiddleRight",
@@ -123,6 +124,11 @@ static class TRB
         Eq(tools.Attributes["label"].Value, "Công cụ", "Ribbon: nhãn thẻ là Công cụ (khác tên thẻ tự tạo My tools của Word)");
         foreach (string g in new[] { "grpTlFont", "grpTlPara", "grpTlPage", "grpTlIns", "grpTlPic", "grpTlTbl" })
             Eq(tools.SelectSingleNode("r:group[@id='" + g + "']", ns) != null, true, "Ribbon: thẻ Công cụ có nhóm " + g);
+        Eq(tools.SelectSingleNode("r:group[@id='grpTlLang']", ns) == null, true, "Ribbon: đã bỏ nút Ngôn ngữ khỏi thẻ Công cụ");
+        Eq(tools.SelectSingleNode(".//r:control[@idMso='BulletsGalleryWord']", ns) != null, true, "Ribbon: Bullet dùng BulletsGalleryWord có droplist");
+        Eq(tools.SelectSingleNode(".//r:control[@idMso='NumberingGalleryWord']", ns) != null, true, "Ribbon: Numbering dùng NumberingGalleryWord có droplist");
+        Eq(tools.SelectSingleNode(".//r:control[@idMso='BorderColorPicker']", ns) != null, true, "Ribbon: nhóm Bảng có nút màu viền BorderColorPicker");
+        Eq(tools.SelectSingleNode(".//r:control[@idMso='TableDrawBorderPenWeight']", ns) != null, true, "Ribbon: nhóm Bảng có nút độ dày viền TableDrawBorderPenWeight");
 
         // thẻ Công cụ đứng trước My table để người dùng thấy đầu tiên
         var tabs = doc.SelectNodes("//r:tabs/r:tab", ns);
@@ -156,9 +162,92 @@ static class TRB
             Eq(g.Attributes["label"].Value.Length <= 14, true, "Ribbon: nhãn nhóm ngắn: " + g.Attributes["label"].Value);
     }
 
+    // Rev0.9.6.1: thẻ Công cụ theo ảnh người dùng (ô font dài, đổi chỗ Symbol và Equation, Chèn số trang có danh sách kiểu, bỏ tên nút) và căn giữa ô chữ ở My table
+    static void TestToolsTab061()
+    {
+        var doc = new System.Xml.XmlDocument();
+        doc.LoadXml(Connect.BuildRibbonXml());
+        System.Xml.XmlElement tools = null, txtMenu = null, pgMenu = null;
+        foreach (System.Xml.XmlElement e in doc.GetElementsByTagName("*"))
+        {
+            string id = e.GetAttribute("id");
+            if (e.LocalName == "tab" && id == "tabTools") tools = e;
+            if (id == "mnuTxtAl") txtMenu = e;
+            if (id == "mnuPgNum") pgMenu = e;
+        }
+        Eq(tools != null, true, "Công cụ: có thẻ tabTools");
+        if (tools == null) return;
+
+        // Bỏ tên nút: mọi nút, lệnh, menu trên thẻ (trừ mục bên trong menu thả xuống) có showLabel="false"
+        int withLabel = 0; string firstLabeled = "";
+        foreach (System.Xml.XmlElement e in tools.GetElementsByTagName("*"))
+        {
+            if (e.LocalName != "button" && e.LocalName != "control" && e.LocalName != "menu" && e.LocalName != "gallery" && e.LocalName != "splitButton") continue;
+            if (e.ParentNode != null && e.ParentNode.LocalName == "menu") continue;
+            if (e.GetAttribute("showLabel") != "false")
+            {
+                withLabel++;
+                if (firstLabeled.Length == 0) firstLabeled = e.GetAttribute("id") + e.GetAttribute("idMso");
+            }
+        }
+        Eq(withLabel, 0, "Công cụ: mọi nút chỉ có icon và chú thích, không hiện tên" + (withLabel > 0 ? " (còn tên: " + firstLabeled + ")" : ""));
+
+        // Ô font tự làm đủ rộng (ô Font của Word không chỉnh được bề rộng)
+        System.Xml.XmlElement cb = null;
+        foreach (System.Xml.XmlElement e in tools.GetElementsByTagName("comboBox")) if (e.GetAttribute("id") == "cbTlFont") cb = e;
+        Eq(cb != null, true, "Công cụ: có ô font cbTlFont");
+        Eq(cb != null && cb.GetAttribute("sizeString").Length >= 20, true, "Công cụ: ô font đủ rộng để hiện hết tên như Times New Roman");
+        int fontMso = 0;
+        foreach (System.Xml.XmlElement e in tools.GetElementsByTagName("control")) if (e.GetAttribute("idMso") == "Font") fontMso++;
+        Eq(fontMso, 0, "Công cụ: bỏ ô Font hẹp có sẵn của Word");
+
+        // Đổi chỗ Symbol và Equation: Equation ở ô nhỏ đầu cột, Symbol thành nút lớn cuối nhóm Chèn
+        int posEq = -1, posSym = -1, k = 0; string symSize = "";
+        foreach (System.Xml.XmlElement e in tools.GetElementsByTagName("control"))
+        {
+            if (e.GetAttribute("idMso") == "EquationInsertGallery") posEq = k;
+            if (e.GetAttribute("idMso") == "SymbolInsertGallery") { posSym = k; symSize = e.GetAttribute("size"); }
+            k++;
+        }
+        Eq(posEq >= 0 && posSym > posEq, true, "Công cụ: Equation đứng trước Symbol (đổi chỗ theo ảnh)");
+        Eq(symSize, "large", "Công cụ: Symbol là nút lớn ở chỗ cũ của Equation");
+
+        // Chèn số trang có danh sách kiểu, thay Format Page Numbers đứng riêng
+        Eq(pgMenu != null, true, "Công cụ: có menu Chèn số trang");
+        if (pgMenu != null)
+        {
+            var kids = new List<string>();
+            foreach (System.Xml.XmlNode n in pgMenu.ChildNodes)
+            {
+                var e = n as System.Xml.XmlElement; if (e == null) continue;
+                kids.Add(e.GetAttribute("id").Length > 0 ? e.GetAttribute("id") : e.GetAttribute("idMso"));
+            }
+            string joined = string.Join(",", kids.ToArray());
+            Eq(joined, "pgTopL,pgTopC,pgTopR,sepPg1,pgBotL,pgBotC,pgBotR,pgBotXY,sepPg2,pgRemove,PageNumberFormat", "Công cụ: menu số trang có đủ kiểu đầu, cuối trang, Trang X / Y, xóa và định dạng");
+        }
+        bool pnfLoose = false;
+        foreach (System.Xml.XmlElement e in tools.GetElementsByTagName("control"))
+            if (e.GetAttribute("idMso") == "PageNumberFormat" && (e.ParentNode == null || e.ParentNode.LocalName != "menu")) pnfLoose = true;
+        Eq(pnfLoose, false, "Công cụ: Format Page Numbers không còn đứng riêng, nằm trong menu Chèn số trang");
+
+        // My table: Căn ô chữ có Trái, Giữa, Hai bên
+        var txt = new List<string>();
+        if (txtMenu != null) foreach (System.Xml.XmlNode n in txtMenu.ChildNodes) { var e = n as System.Xml.XmlElement; if (e != null) txt.Add(e.GetAttribute("id")); }
+        Eq(string.Join(",", txt.ToArray()), "txtAlL,txtAlC,txtAlJ", "My table: Căn ô chữ có Trái, Giữa, Hai bên");
+
+        // Nhận đoạn chỉ gồm số trang (để thay hoặc xóa) mà không phá chân trang tự soạn
+        Eq(WordLayout.IsPurePageNumberText("Trang 3 / 10\r"), true, "số trang: 'Trang 3 / 10'");
+        Eq(WordLayout.IsPurePageNumberText("Page 3 of 10"), true, "số trang: 'Page 3 of 10'");
+        Eq(WordLayout.IsPurePageNumberText("5\r"), true, "số trang: '5'");
+        Eq(WordLayout.IsPurePageNumberText("Chương 1 (Bản Dự thảo) - Trang 32\r"), false, "số trang: chân trang tự soạn có chữ khác thì giữ nguyên");
+        Eq(WordLayout.IsPurePageNumberText("Trang  / \r"), true, "số trang: 'Trang  / ' khi Word trả kết quả trường PAGE rỗng trong chân trang");
+        Eq(WordLayout.IsPurePageNumberText("Chương 1 - Trang \r"), false, "số trang: chân trang tự soạn khi kết quả trường rỗng vẫn được giữ");
+    }
+
     static int Main()
     {
         TestRibbonXml();
+        TestToolsTab061();
         Console.WriteLine(fails == 0 ? "ALL PASS (" + total + ")" : "FAILED " + fails + " / " + total);
         return fails;
     }

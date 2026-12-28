@@ -11,6 +11,7 @@ using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace TroLyKyThuat
 {
@@ -44,7 +45,11 @@ namespace TroLyKyThuat
                 req.Method = method;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                try { req.ServicePoint.Expect100Continue = false; } catch { }
                 req.Accept = "application/json";
+                // Rev0.9.6.5: nhiều cổng third party (sau Cloudflare/WAF) chặn yêu cầu không có User-Agent
+                req.UserAgent = "TroLyKyThuat-WordAddin/0.9 (+https://github.com/datbi201/Multi-tool-Word-Add-in)";
                 if (headers != null)
                 {
                     foreach (var kv in headers) req.Headers[kv.Key] = kv.Value;
@@ -146,6 +151,7 @@ namespace TroLyKyThuat
     {
         public bool Ok;
         public string Provider = "";
+        public string BaseUrl = "";
         public List<string> Models = new List<string>();
         public string Error = "";
     }
@@ -154,6 +160,7 @@ namespace TroLyKyThuat
     {
         public bool Ok;
         public string Provider = "";
+        public string BaseUrl = "";
         public string Model = "";
         public string Text = "";
         public int TokensIn;
@@ -438,29 +445,244 @@ namespace TroLyKyThuat
         }
     }
 
-    /// <summary>Client gọi AI trực tuyến (Anthropic Claude, Google Gemini, OpenAI) với nhận dạng khóa tự động.</summary>
+    /// <summary>Client gọi AI trực tuyến đa nhà cung cấp (OpenAI-compatible, Nvidia NIM, Groq, OpenRouter, Gemini, Claude, DeepL...) với nhận dạng khóa tự động.</summary>
     public static class AiClient
     {
         public const int DefaultTimeoutMs = 30000;
+        public const int ProbeTimeoutMs = 8000;
         public const int MaxRewriteWords = 500;
         public static IAiTransport Transport = new HttpWebTransport();
 
-        /// <summary>Tự nhận dạng nhà cung cấp dựa vào tiền tố của khóa API.</summary>
+        static AiClient()
+        {
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+            try { if (ServicePointManager.DefaultConnectionLimit < 16) ServicePointManager.DefaultConnectionLimit = 16; } catch { }
+        }
+
+        sealed class ProviderSpec
+        {
+            public readonly string Id, Display, BaseUrl, ModelsUrl, ChatUrl;
+            public readonly string[] Prefixes;
+            public readonly bool TranslateOnly;
+            public ProviderSpec(string id, string display, string baseUrl, string[] prefixes, bool translateOnly = false, string modelsUrl = null, string chatUrl = null)
+            {
+                Id = id; Display = display; BaseUrl = baseUrl; Prefixes = prefixes ?? new string[0];
+                TranslateOnly = translateOnly; ModelsUrl = modelsUrl; ChatUrl = chatUrl;
+            }
+        }
+
+        static readonly ProviderSpec[] Specs = new[]
+        {
+            new ProviderSpec("anthropic", "Anthropic Claude", "https://api.anthropic.com/v1", new[] { "sk-ant-" }),
+            new ProviderSpec("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", new[] { "sk-or-v1-", "sk-or-" }),
+            new ProviderSpec("nvidia", "Nvidia NIM", "https://integrate.api.nvidia.com/v1", new[] { "nvapi-" }),
+            new ProviderSpec("groq", "Groq", "https://api.groq.com/openai/v1", new[] { "gsk_" }),
+            new ProviderSpec("cerebras", "Cerebras", "https://api.cerebras.ai/v1", new[] { "csk-" }),
+            new ProviderSpec("xai", "xAI (Grok)", "https://api.x.ai/v1", new[] { "xai-" }),
+            new ProviderSpec("fireworks", "Fireworks AI", "https://api.fireworks.ai/inference/v1", new[] { "fw_" }),
+            new ProviderSpec("together", "Together AI", "https://api.together.xyz/v1", new[] { "tgp_v1_" }),
+            new ProviderSpec("github", "GitHub Models", "https://models.github.ai/inference", new[] { "github_pat_", "ghp_" }, false, "https://models.github.ai/catalog/models", "https://models.github.ai/inference/chat/completions"),
+            new ProviderSpec("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", new[] { "AIza" }),
+            new ProviderSpec("openai", "OpenAI", "https://api.openai.com/v1", new[] { "sk-proj-", "sk-svcacct-", "sk-" }),
+            new ProviderSpec("deepseek", "DeepSeek", "https://api.deepseek.com/v1", new string[0]),
+            new ProviderSpec("moonshot", "Moonshot (Kimi)", "https://api.moonshot.ai/v1", new string[0]),
+            new ProviderSpec("mistral", "Mistral AI", "https://api.mistral.ai/v1", new string[0]),
+            new ProviderSpec("sambanova", "SambaNova", "https://api.sambanova.ai/v1", new string[0]),
+            new ProviderSpec("deepl-free", "DeepL Free (Chỉ dịch)", "https://api-free.deepl.com/v2", new string[0], true),
+            new ProviderSpec("deepl-pro", "DeepL Pro (Chỉ dịch)", "https://api.deepl.com/v2", new string[0], true),
+            new ProviderSpec("openai-compat", "OpenAI-compatible", "", new string[0])
+        };
+
+        static ProviderSpec FindSpec(string id)
+        {
+            foreach (var s in Specs) if (string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)) return s;
+            return null;
+        }
+
+        public static bool IsTranslateOnlyProvider(string provider)
+        {
+            var s = FindSpec(provider);
+            return s != null && s.TranslateOnly;
+        }
+
+        /// <summary>Tách cú pháp custom endpoint dạng "https://host/v1|key" hoặc chỉ URL nội bộ (Ollama/LM Studio).</summary>
+        public static void ParseKeyInput(string rawInput, out string cleanKey, out string customBaseUrl)
+        {
+            customBaseUrl = "";
+            cleanKey = "";
+            string raw = (rawInput ?? "").Trim().Trim(new[] { '"', '\'', '`', (char)0x201C, (char)0x201D });
+            int pipe = raw.IndexOf('|');
+            if (pipe > 0)
+            {
+                string left = raw.Substring(0, pipe).Trim();
+                if (left.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || left.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    customBaseUrl = NormalizeBaseUrl(left);
+                    cleanKey = NormalizeKey(raw.Substring(pipe + 1));
+                    return;
+                }
+            }
+            if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                customBaseUrl = NormalizeBaseUrl(raw);
+                cleanKey = "";
+                return;
+            }
+            cleanKey = NormalizeKey(raw);
+        }
+
+        public static string NormalizeBaseUrl(string url)
+        {
+            string u = (url ?? "").Trim().TrimEnd('/');
+            foreach (string suf in new[] { "/chat/completions", "/models", "/messages" })
+            {
+                if (u.EndsWith(suf, StringComparison.OrdinalIgnoreCase))
+                {
+                    u = u.Substring(0, u.Length - suf.Length).TrimEnd('/');
+                    break;
+                }
+            }
+            return u;
+        }
+
+        /// <summary>Tự nhận dạng nhà cung cấp dựa vào tiền tố hoặc hậu tố đặc trưng của khóa API.</summary>
         public static string DetectProvider(string apiKey)
         {
-            string k = (apiKey ?? "").Trim();
+            string k, customUrl;
+            ParseKeyInput(apiKey, out k, out customUrl);
+            if (customUrl.Length > 0) return "openai-compat";
             if (k.Length < 12) return "";
-            if (k.StartsWith("sk-ant-", StringComparison.Ordinal)) return "anthropic";
-            if (k.StartsWith("AIza", StringComparison.Ordinal)) return "gemini";
-            if (k.StartsWith("sk-", StringComparison.Ordinal)) return "openai";
+            foreach (var s in Specs)
+            {
+                foreach (string p in s.Prefixes)
+                    if (k.StartsWith(p, StringComparison.Ordinal)) return s.Id;
+            }
+            if (k.EndsWith(":fx", StringComparison.OrdinalIgnoreCase) && k.Length >= 20) return "deepl-free";
             return "";
+        }
+
+        /// <summary>Rev0.9.6.2+: làm sạch khóa dán vào: bỏ khoảng trắng, xuống dòng, ký tự ẩn (zero-width, BOM, NBSP),
+        /// dấu nháy bao quanh và tiền tố kiểu "GEMINI_API_KEY=" hoặc "Bearer ".</summary>
+        public static string NormalizeKey(string apiKey)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in apiKey ?? "")
+            {
+                if (char.IsWhiteSpace(c) || char.IsControl(c)) continue;
+                if ("\u200B\u200C\u200D\u2060\uFEFF\u00A0\u00AD".IndexOf(c) >= 0) continue;
+                sb.Append(c);
+            }
+            string k = sb.ToString();
+            if (k.StartsWith("Bearer", StringComparison.OrdinalIgnoreCase) && k.Length > 6 && !k.StartsWith("Bearer-", StringComparison.OrdinalIgnoreCase))
+                k = k.Substring(6);
+            if (!k.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !k.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                var m = Regex.Match(k, @"^[A-Za-z_][A-Za-z0-9_]*=(.+)$");
+                if (m.Success) k = m.Groups[1].Value;
+            }
+            k = k.Trim(new[] { '"', '\'', '`', ';', ',', (char)0x201C, (char)0x201D, (char)0x2018, (char)0x2019 });
+            return k;
+        }
+
+        static readonly Dictionary<string, Tuple<string, string>> learned = new Dictionary<string, Tuple<string, string>>();
+
+        internal static string LearnedProvider(string key)
+        {
+            lock (learned) { Tuple<string, string> p; return learned.TryGetValue(key ?? "", out p) ? p.Item1 : ""; }
+        }
+
+        internal static string LearnedBaseUrl(string key)
+        {
+            lock (learned) { Tuple<string, string> p; return learned.TryGetValue(key ?? "", out p) ? p.Item2 : ""; }
+        }
+
+        internal static void Learn(string key, string provider, string baseUrl)
+        {
+            if (string.IsNullOrEmpty(provider)) return;
+            lock (learned) learned[key ?? ""] = Tuple.Create(provider, baseUrl ?? "");
+        }
+
+        /// <summary>Đoán nhà cung cấp theo tên model đã chọn (gemini-*, claude-*, gpt-*/o1.../chatgpt-*).</summary>
+        public static string ProviderForModel(string model)
+        {
+            string m = (model ?? "").Trim().ToLowerInvariant();
+            if (m.StartsWith("models/")) m = m.Substring(7);
+            if (m == "deepl-translate") return "deepl-pro";
+            if (m.StartsWith("gemini") || m.StartsWith("gemma") || m.StartsWith("learnlm")) return "gemini";
+            if (m.StartsWith("claude")) return "anthropic";
+            if (m.StartsWith("gpt-") || m.StartsWith("chatgpt") || Regex.IsMatch(m, @"^o\d")) return "openai";
+            return "";
+        }
+
+        /// <summary>Nhà cung cấp cho một lời gọi: ưu tiên giá trị đã lưu, rồi custom URL, khóa đã dò trong phiên, tiền tố khóa, rồi tên model.</summary>
+        public static string ResolveProvider(string apiKey, string model)
+        {
+            string b;
+            return ResolveProviderAndBase(apiKey, "", "", model, out b);
+        }
+
+        /// <summary>Rev0.9.6.5: nhà cung cấp có tiền tố khóa cố định (OpenRouter sk-or-, Groq gsk_, Nvidia nvapi-...) chỉ nhận khóa khớp tiền tố.
+        /// Nhà cung cấp không có tiền tố (DeepSeek, Mistral, custom...) thì không ràng buộc.</summary>
+        static bool KeyMatchesSpec(string key, ProviderSpec spec)
+        {
+            if (spec == null || spec.Prefixes.Length == 0) return true;
+            foreach (string p in spec.Prefixes)
+                if ((key ?? "").StartsWith(p, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        public static string ResolveProviderAndBase(string apiKey, string savedProvider, string savedBaseUrl, string model, out string effectiveBaseUrl)
+        {
+            string k, customUrl;
+            ParseKeyInput(apiKey, out k, out customUrl);
+            effectiveBaseUrl = NormalizeBaseUrl(savedBaseUrl);
+
+            if (customUrl.Length > 0)
+            {
+                effectiveBaseUrl = customUrl;
+                return "openai-compat";
+            }
+            if (!string.IsNullOrWhiteSpace(savedProvider))
+            {
+                var spec = FindSpec(savedProvider.Trim());
+                // Rev0.9.6.5: nhà cung cấp đã lưu/dò nhầm (ví dụ khóa cổng third party bị gán OpenRouter): khóa chính chủ của
+                // nhà cung cấp có tiền tố cố định thì phải khớp tiền tố; không khớp và không có URL riêng thì bỏ qua giá trị đã lưu.
+                if (spec != null && !KeyMatchesSpec(k, spec)
+                    && (effectiveBaseUrl.Length == 0 || string.Equals(effectiveBaseUrl, spec.BaseUrl, StringComparison.OrdinalIgnoreCase)))
+                    spec = null;
+                if (spec != null)
+                {
+                    if (effectiveBaseUrl.Length == 0) effectiveBaseUrl = spec.BaseUrl;
+                    return spec.Id;
+                }
+            }
+            if (k.Length >= 12)
+            {
+                string lp = LearnedProvider(k);
+                var lspec = FindSpec(lp);
+                if (lspec != null && !KeyMatchesSpec(k, lspec) && (LearnedBaseUrl(k).Length == 0 || string.Equals(LearnedBaseUrl(k), lspec.BaseUrl, StringComparison.OrdinalIgnoreCase)))
+                    lp = "";
+                if (lp.Length > 0)
+                {
+                    if (effectiveBaseUrl.Length == 0) effectiveBaseUrl = LearnedBaseUrl(k);
+                    if (effectiveBaseUrl.Length == 0) { var sp = FindSpec(lp); if (sp != null) effectiveBaseUrl = sp.BaseUrl; }
+                    return lp;
+                }
+            }
+            string p = DetectProvider(apiKey);
+            if (p.Length == 0 && k.Length >= 12) p = ProviderForModel(model);
+            if (p.Length > 0 && effectiveBaseUrl.Length == 0)
+            {
+                var sp = FindSpec(p);
+                if (sp != null) effectiveBaseUrl = sp.BaseUrl;
+            }
+            return p;
         }
 
         public static string ProviderDisplayName(string provider)
         {
-            if (provider == "anthropic") return "Anthropic Claude";
-            if (provider == "gemini") return "Google Gemini";
-            if (provider == "openai") return "OpenAI (hoặc tương thích)";
+            var s = FindSpec(provider);
+            if (s != null) return s.Display;
             return "Chưa nhận dạng";
         }
 
@@ -500,34 +722,253 @@ namespace TroLyKyThuat
             return n;
         }
 
+        static int ProbeTimeout { get { return Transport is HttpWebTransport ? ProbeTimeoutMs : DefaultTimeoutMs; } }
+
+        static string GetModelsUrl(ProviderSpec spec, string customBase)
+        {
+            string b = !string.IsNullOrEmpty(customBase) ? customBase : (spec != null ? spec.BaseUrl : "");
+            if (spec != null && !string.IsNullOrEmpty(spec.ModelsUrl) && string.IsNullOrEmpty(customBase)) return spec.ModelsUrl;
+            if (spec != null && spec.TranslateOnly) return b + "/usage";
+            return b + "/models";
+        }
+
+        static string GetChatUrl(ProviderSpec spec, string customBase)
+        {
+            string b = !string.IsNullOrEmpty(customBase) ? customBase : (spec != null ? spec.BaseUrl : "");
+            if (spec != null && !string.IsNullOrEmpty(spec.ChatUrl) && string.IsNullOrEmpty(customBase)) return spec.ChatUrl;
+            return b + "/chat/completions";
+        }
+
+        static readonly string[] NonChatModelTokens = new[]
+        {
+            "embed", "bge-", "e5-", "rerank", "whisper", "tts", "-audio", "/audio", "speech", "transcribe",
+            "realtime", "dall-e", "imagen", "flux", "sdxl", "diffusion", "ocr", "guard", "shield",
+            "moderation", "safety", "reward", "deplot", "paligemma", "nemoretriever", "corrdiff",
+            "alphafold", "boltz", "diffdock", "genmol", "molmim", "cuopt", "fourcastnet", "vista3d"
+        };
+
+        static bool IsNonChatModel(string id)
+        {
+            string lo = (id ?? "").ToLowerInvariant();
+            foreach (string t in NonChatModelTokens) if (lo.Contains(t)) return true;
+            return false;
+        }
+
+        const string GatewayHint = "Nếu khóa này của cổng trung gian (third party) thì nhập kèm địa chỉ cổng theo dạng https://địa-chỉ-cổng/v1|khóa.";
+
+        /// <summary>Rev0.9.6.5: URL tùy chỉnh dán thiếu "/v1" (cổng third party thường đặt API ở /v1) thì thử thêm "/v1".</summary>
+        static string WithV1(string baseUrl)
+        {
+            string b = (baseUrl ?? "").TrimEnd('/');
+            if (b.Length == 0 || Regex.IsMatch(b, @"/v\d+(beta)?$", RegexOptions.IgnoreCase)) return "";
+            return b + "/v1";
+        }
+
+        static readonly Regex UuidRe =new Regex(@"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+
         /// <summary>Nhận dạng nhà cung cấp và truy vấn danh sách model khả dụng.</summary>
         public static AiModelListResult ListModels(string apiKey)
         {
-            var res = new AiModelListResult();
-            string k = (apiKey ?? "").Trim();
-            string prov = DetectProvider(k);
-            res.Provider = prov;
-            if (string.IsNullOrEmpty(prov))
+            return ListModels(apiKey, "", "");
+        }
+
+        public static AiModelListResult ListModels(string apiKey, string providerHint, string baseUrlHint)
+        {
+            string k, customBase;
+            ParseKeyInput(apiKey, out k, out customBase);
+            if (customBase.Length == 0 && !string.IsNullOrWhiteSpace(baseUrlHint)) customBase = NormalizeBaseUrl(baseUrlHint);
+            if (customBase.Length > 0)
             {
-                res.Error = "Không nhận dạng được nhà cung cấp từ định dạng khóa API (hỗ trợ sk-ant-..., AIza..., sk-...).";
-                return res;
+                string hp = string.IsNullOrWhiteSpace(providerHint) ? "openai-compat" : providerHint.Trim();
+                AiModelListResult cr = ListModelsFor(k, hp, customBase, DefaultTimeoutMs);
+                if (!cr.Ok && WithV1(customBase).Length > 0)
+                {
+                    AiModelListResult cr2 = ListModelsFor(k, hp, WithV1(customBase), DefaultTimeoutMs);
+                    if (cr2.Ok) cr = cr2;
+                }
+                if (cr.Ok) Learn(k, cr.Provider, cr.BaseUrl);
+                return cr;
             }
+            if (k.Length < 12)
+                return new AiModelListResult { Error = "Khóa API quá ngắn (" + k.Length + " ký tự). Hãy dán lại đủ khóa." };
+
+            if (!string.IsNullOrWhiteSpace(providerHint) && KeyMatchesSpec(k, FindSpec(providerHint.Trim())))
+            {
+                AiModelListResult hr = ListModelsFor(k, providerHint.Trim(), "", DefaultTimeoutMs);
+                if (hr.Ok) { Learn(k, hr.Provider, hr.BaseUrl); return hr; }
+            }
+
+            string prov = DetectProvider(k);
+            if (prov == "openai" && !k.StartsWith("sk-proj-", StringComparison.Ordinal) && !k.StartsWith("sk-svcacct-", StringComparison.Ordinal))
+            {
+                // Rev0.9.6.5: bỏ OpenRouter khỏi danh sách dò (khóa OpenRouter thật luôn bắt đầu bằng sk-or-, và /models của họ công khai nên luôn "thành công")
+                var skCandidates = new[] { "openai", "deepseek", "moonshot" };
+                if (Transport is HttpWebTransport)
+                {
+                    var errsSk = new List<string>();
+                    AiModelListResult skHit = ProbeMany(k, skCandidates, errsSk);
+                    if (skHit != null && skHit.Ok) { Learn(k, skHit.Provider, skHit.BaseUrl); return skHit; }
+                    return new AiModelListResult
+                    {
+                        Error = "Khóa dạng sk-... không hợp lệ với OpenAI/DeepSeek/Moonshot. " + string.Join(" | ", errsSk.ToArray()) + " " + GatewayHint
+                    };
+                }
+                AiModelListResult oai = ListModelsFor(k, "openai", "", ProbeTimeout);
+                if (oai.Ok) { Learn(k, oai.Provider, oai.BaseUrl); return oai; }
+                AiModelListResult alt = ProbeMany(k, new[] { "deepseek", "moonshot" }, null);
+                if (alt != null && alt.Ok) { Learn(k, alt.Provider, alt.BaseUrl); return alt; }
+                oai.Error = (oai.Error ?? "") + " " + GatewayHint;
+                return oai;
+            }
+            if (prov.Length > 0)
+            {
+                AiModelListResult dr = ListModelsFor(k, prov, "", DefaultTimeoutMs);
+                if (dr.Ok) Learn(k, dr.Provider, dr.BaseUrl);
+                return dr;
+            }
+
+            // Rev0.9.6.4: chạy thực tế dò song song cả Gemini lẫn các dịch vụ không cố định tiền tố và trả về ngay khi nhà cung cấp đầu tiên phản hồi Ok
+            var errs = new List<string>();
+            if (Transport is HttpWebTransport)
+            {
+                var allUnknown = new List<string> { "gemini", "mistral", "sambanova", "openai", "anthropic" };
+                if (UuidRe.IsMatch(k)) allUnknown.Add("deepl-pro");
+                AiModelListResult hit = ProbeMany(k, allUnknown.ToArray(), errs);
+                if (hit != null && hit.Ok) { Learn(k, hit.Provider, hit.BaseUrl); return hit; }
+            }
+            else
+            {
+                AiModelListResult gem = ListModelsFor(k, "gemini", "", ProbeTimeout);
+                if (gem.Ok) { Learn(k, "gemini", gem.BaseUrl); return gem; }
+                errs.Add(ProviderDisplayName("gemini") + ": " + gem.Error);
+
+                var rest = new List<string> { "mistral", "sambanova", "openai", "anthropic" };
+                if (UuidRe.IsMatch(k)) rest.Add("deepl-pro");
+                AiModelListResult found = ProbeMany(k, rest.ToArray(), errs);
+                if (found != null && found.Ok) { Learn(k, found.Provider, found.BaseUrl); return found; }
+            }
+
+            return new AiModelListResult
+            {
+                Error = "Khóa có dạng lạ (" + k.Length + " ký tự, bắt đầu \"" + k.Substring(0, 3) + "...\"). Đã thử lần lượt các nhà cung cấp nhưng đều không được. " + string.Join(" | ", errs.ToArray())
+            };
+        }
+
+        /// <summary>Rev0.9.6.6: danh sách nhà cung cấp cho ô chọn trong Cài đặt (id, tên hiển thị). "openai-compat" là cổng tùy chỉnh/third party, nằm cuối.</summary>
+        public static List<KeyValuePair<string, string>> ProviderChoices()
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            foreach (var s in Specs)
+                if (s.Id != "openai-compat") list.Add(new KeyValuePair<string, string>(s.Id, s.Display));
+            list.Add(new KeyValuePair<string, string>("openai-compat", "Cổng tùy chỉnh / third party (OpenAI-compatible)"));
+            return list;
+        }
+
+        /// <summary>Rev0.9.6.6: tải danh sách model khi người dùng đã CHỌN nhà cung cấp: chỉ hỏi đúng nhà cung cấp đó, không dò các nơi khác.
+        /// "openai-compat" bắt buộc có địa chỉ cổng (hoặc dạng url|khóa).</summary>
+        public static AiModelListResult ListModelsForProvider(string apiKey, string provider, string baseUrl)
+        {
+            string k, cb;
+            ParseKeyInput(apiKey, out k, out cb);
+            string prov = (provider ?? "").Trim();
+            if (cb.Length == 0) cb = NormalizeBaseUrl(baseUrl);
+            if (prov.Length == 0) return ListModels(apiKey, "", baseUrl);
+            var spec = FindSpec(prov);
+            if (spec == null) return new AiModelListResult { Error = "Nhà cung cấp \"" + prov + "\" không được hỗ trợ." };
+            if (prov == "openai-compat")
+            {
+                if (cb.Length == 0) return new AiModelListResult { Provider = prov, Error = "Cổng tùy chỉnh cần địa chỉ cổng, ví dụ https://địa-chỉ-cổng/v1. Hãy nhập vào ô Địa chỉ cổng." };
+                return ListModels(cb + "|" + k);
+            }
+            if (k.Length < 8) return new AiModelListResult { Provider = prov, Error = "Khóa API quá ngắn (" + k.Length + " ký tự). Hãy dán lại đủ khóa." };
+            AiModelListResult r = ListModelsFor(k, prov, "", DefaultTimeoutMs);
+            if (r.Ok) Learn(k, r.Provider, r.BaseUrl);
+            else r.Error = (r.Error ?? "") + " (đã chọn nhà cung cấp " + spec.Display + "; nếu khóa này của cổng third party thì chọn \"Cổng tùy chỉnh\" và nhập địa chỉ cổng)";
+            return r;
+        }
+
+        static AiModelListResult ProbeMany(string k, string[] providers, List<string> errs)
+        {
+            if (!(Transport is HttpWebTransport))
+            {
+                foreach (string p in providers)
+                {
+                    AiModelListResult r = ListModelsFor(k, p, "", DefaultTimeoutMs);
+                    if (r.Ok) return r;
+                    if (errs != null) errs.Add(ProviderDisplayName(p) + ": " + r.Error);
+                }
+                return null;
+            }
+            var results = new AiModelListResult[providers.Length];
+            var sync = new object();
+            int remaining = providers.Length;
+            AiModelListResult winner = null;
+            using (var doneEvent = new ManualResetEvent(false))
+            {
+                for (int i = 0; i < providers.Length; i++)
+                {
+                    int idx = i;
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        AiModelListResult r;
+                        try { r = ListModelsFor(k, providers[idx], "", ProbeTimeout); }
+                        catch (Exception ex) { r = new AiModelListResult { Provider = providers[idx], Error = ex.Message }; }
+                        lock (sync)
+                        {
+                            results[idx] = r;
+                            if (r != null && r.Ok && winner == null) winner = r;
+                        }
+                        if ((r != null && r.Ok) || Interlocked.Decrement(ref remaining) == 0)
+                        {
+                            try { doneEvent.Set(); } catch { }
+                        }
+                    });
+                }
+                doneEvent.WaitOne(ProbeTimeoutMs + 2000);
+            }
+            lock (sync)
+            {
+                if (winner != null) return winner;
+                for (int i = 0; i < providers.Length; i++)
+                {
+                    if (errs != null && results[i] != null) errs.Add(ProviderDisplayName(providers[i]) + ": " + results[i].Error);
+                }
+            }
+            return null;
+        }
+
+        static AiModelListResult ListModelsFor(string k, string prov, string customBase, int timeoutMs)
+        {
+            var spec = FindSpec(prov);
+            string baseUrl = !string.IsNullOrEmpty(customBase) ? customBase : (spec != null ? spec.BaseUrl : "");
+            var res = new AiModelListResult { Provider = prov, BaseUrl = baseUrl };
 
             AiHttpResponse http;
             if (prov == "anthropic")
             {
                 var h = new Dictionary<string, string> { { "x-api-key", k }, { "anthropic-version", "2023-06-01" } };
-                http = Transport.Send("GET", "https://api.anthropic.com/v1/models", h, null, DefaultTimeoutMs);
+                http = Transport.Send("GET", GetModelsUrl(spec, customBase), h, null, timeoutMs);
             }
             else if (prov == "gemini")
             {
                 var h = new Dictionary<string, string> { { "x-goog-api-key", k } };
-                http = Transport.Send("GET", "https://generativelanguage.googleapis.com/v1beta/models", h, null, DefaultTimeoutMs);
+                http = Transport.Send("GET", GetModelsUrl(spec, customBase), h, null, timeoutMs);
+            }
+            else if (spec != null && spec.TranslateOnly)
+            {
+                var h = new Dictionary<string, string> { { "Authorization", "DeepL-Auth-Key " + k } };
+                http = Transport.Send("GET", GetModelsUrl(spec, customBase), h, null, timeoutMs);
             }
             else
             {
-                var h = new Dictionary<string, string> { { "Authorization", "Bearer " + k } };
-                http = Transport.Send("GET", "https://api.openai.com/v1/models", h, null, DefaultTimeoutMs);
+                var h = new Dictionary<string, string>();
+                if (!string.IsNullOrEmpty(k)) h["Authorization"] = "Bearer " + k;
+                if (prov == "openrouter")
+                {
+                    h["HTTP-Referer"] = "https://github.com/datbi201/Multi-tool-Word-Add-in";
+                    h["X-Title"] = "Tro ly Ky thuat";
+                }
+                http = Transport.Send("GET", GetModelsUrl(spec, customBase), h, null, timeoutMs);
             }
 
             if (!string.IsNullOrEmpty(http.Error))
@@ -541,15 +982,37 @@ namespace TroLyKyThuat
                 return res;
             }
 
-            var root = MiniJson.AsDict(MiniJson.Parse(http.Body));
-            if (root == null)
+            if (spec != null && spec.TranslateOnly)
+            {
+                res.Ok = true;
+                res.Models = new List<string> { "deepl-translate" };
+                return res;
+            }
+
+            // Rev0.9.6.5: /models của OpenRouter là công khai (khóa sai vẫn trả 200). Phải xác thực khóa bằng điểm cuối cần khóa.
+            if (prov == "openrouter" && string.IsNullOrEmpty(customBase))
+            {
+                var kh = new Dictionary<string, string> { { "Authorization", "Bearer " + k } };
+                AiHttpResponse kr = Transport.Send("GET", baseUrl + "/key", kh, null, timeoutMs);
+                if (kr.StatusCode == 401 || kr.StatusCode == 403)
+                {
+                    res.Error = Redact(ExtractErrorMessage(kr.Body) ?? "Khóa API không hợp lệ với OpenRouter (HTTP " + kr.StatusCode + ").", k) + " " + GatewayHint;
+                    return res;
+                }
+            }
+
+            object parsed = MiniJson.Parse(http.Body);
+            var root = MiniJson.AsDict(parsed);
+            var rootArr = MiniJson.AsList(parsed);
+            if (root == null && rootArr == null)
             {
                 res.Error = "Phản hồi danh sách model từ máy chủ AI không đúng định dạng JSON.";
                 return res;
             }
 
             var models = new List<string>();
-            if (prov == "gemini")
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (prov == "gemini" && root != null)
             {
                 var arr = MiniJson.AsList(root.ContainsKey("models") ? root["models"] : null);
                 if (arr != null)
@@ -563,31 +1026,62 @@ namespace TroLyKyThuat
                             continue;
                         string name = MiniJson.GetStr(md, "name");
                         if (name.StartsWith("models/", StringComparison.Ordinal)) name = name.Substring(7);
-                        if (name.Length > 0 && !models.Contains(name)) models.Add(name);
+                        if (name.Length > 0 && seen.Add(name)) models.Add(name);
                     }
                 }
             }
             else
             {
-                var arr = MiniJson.AsList(root.ContainsKey("data") ? root["data"] : null);
+                var arr = rootArr ?? MiniJson.AsList(root != null && root.ContainsKey("data") ? root["data"] : null);
+                if (arr == null && root != null && root.ContainsKey("models")) arr = MiniJson.AsList(root["models"]);
                 if (arr != null)
                 {
                     foreach (object item in arr)
                     {
                         var md = MiniJson.AsDict(item);
                         string id = MiniJson.GetStr(md, "id");
-                        if (id.Length > 0 && !models.Contains(id)) models.Add(id);
+                        if (id.Length == 0) id = MiniJson.GetStr(md, "name");
+                        if (id.Length > 0 && seen.Add(id)) models.Add(id);
                     }
                 }
             }
 
             if (prov == "openai")
             {
-                // Đưa các model chat phổ biến lên đầu danh sách cho dễ chọn
                 models = models
-                    .OrderByDescending(id => id.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) || id.StartsWith("o", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(id => (id.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(id, @"^o\d", RegexOptions.IgnoreCase)) && !IsNonChatModel(id))
+                    .ThenBy(id => IsNonChatModel(id) ? 1 : 0)
                     .ThenBy(id => id, StringComparer.OrdinalIgnoreCase)
                     .ToList();
+            }
+            else if (prov != "gemini" && prov != "anthropic")
+            {
+                var filtered = models.Where(id => !IsNonChatModel(id)).ToList();
+                if (filtered.Count > 0) models = filtered;
+                if (prov == "openrouter")
+                {
+                    models = models
+                        .OrderByDescending(id => id.EndsWith(":free", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(id => id, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+                else if (prov == "nvidia")
+                {
+                    models = models
+                        .OrderByDescending(id =>
+                            id.StartsWith("meta/llama", StringComparison.OrdinalIgnoreCase) ||
+                            id.StartsWith("deepseek-ai/", StringComparison.OrdinalIgnoreCase) ||
+                            id.StartsWith("qwen/", StringComparison.OrdinalIgnoreCase) ||
+                            id.StartsWith("mistralai/", StringComparison.OrdinalIgnoreCase) ||
+                            id.StartsWith("google/gemma", StringComparison.OrdinalIgnoreCase) ||
+                            id.StartsWith("nvidia/llama", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(id => id, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+                else
+                {
+                    models = models.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList();
+                }
             }
             if (models.Count == 0)
             {
@@ -602,13 +1096,26 @@ namespace TroLyKyThuat
         /// <summary>Gửi một lời gọi sinh văn bản tới model đã chọn và ghi nhận token vào bộ đếm phiên.</summary>
         public static AiChatResult Complete(string apiKey, string model, string systemPrompt, string userPrompt, double temp, int maxTokens)
         {
+            return Complete(apiKey, "", "", model, systemPrompt, userPrompt, temp, maxTokens);
+        }
+
+        public static AiChatResult Complete(string apiKey, string providerHint, string baseUrlHint, string model, string systemPrompt, string userPrompt, double temp, int maxTokens)
+        {
             var res = new AiChatResult { Model = model ?? "" };
-            string k = (apiKey ?? "").Trim();
-            string prov = DetectProvider(k);
+            string k, customBase;
+            ParseKeyInput(apiKey, out k, out customBase);
+            string baseUrl;
+            string prov = ResolveProviderAndBase(apiKey, providerHint, baseUrlHint, model, out baseUrl);
             res.Provider = prov;
+            res.BaseUrl = baseUrl;
             if (string.IsNullOrEmpty(prov))
             {
                 res.Error = "Khóa API chưa được cấu hình hoặc không hợp lệ.";
+                return res;
+            }
+            if (IsTranslateOnlyProvider(prov))
+            {
+                res.Error = "Khóa DeepL đang chọn chỉ hỗ trợ dịch thuật (không phải mô hình LLM cho Viết lại, Văn phong, Ngữ pháp, Thuật ngữ hay Hỏi AI). Hãy chọn khóa AI khác.";
                 return res;
             }
             if (string.IsNullOrWhiteSpace(model))
@@ -623,6 +1130,7 @@ namespace TroLyKyThuat
                 return res;
             }
 
+            var spec = FindSpec(prov);
             AiHttpResponse http;
             if (prov == "anthropic")
             {
@@ -635,7 +1143,7 @@ namespace TroLyKyThuat
                     { "system", systemPrompt ?? "" },
                     { "messages", new object[] { new Dictionary<string, object> { { "role", "user" }, { "content", userPrompt ?? "" } } } }
                 };
-                http = Transport.Send("POST", "https://api.anthropic.com/v1/messages", h, MiniJson.Stringify(bodyObj), DefaultTimeoutMs);
+                http = Transport.Send("POST", baseUrl + "/messages", h, MiniJson.Stringify(bodyObj), DefaultTimeoutMs);
             }
             else if (prov == "gemini")
             {
@@ -647,11 +1155,17 @@ namespace TroLyKyThuat
                     { "contents", new object[] { new Dictionary<string, object> { { "role", "user" }, { "parts", new object[] { new Dictionary<string, object> { { "text", userPrompt ?? "" } } } } } } },
                     { "generationConfig", new Dictionary<string, object> { { "temperature", temp }, { "maxOutputTokens", maxTokens } } }
                 };
-                http = Transport.Send("POST", "https://generativelanguage.googleapis.com/v1beta/models/" + encodedModel + ":generateContent", h, MiniJson.Stringify(bodyObj), DefaultTimeoutMs);
+                http = Transport.Send("POST", baseUrl + "/models/" + encodedModel + ":generateContent", h, MiniJson.Stringify(bodyObj), DefaultTimeoutMs);
             }
             else
             {
-                var h = new Dictionary<string, string> { { "Authorization", "Bearer " + k } };
+                var h = new Dictionary<string, string>();
+                if (!string.IsNullOrEmpty(k)) h["Authorization"] = "Bearer " + k;
+                if (prov == "openrouter")
+                {
+                    h["HTTP-Referer"] = "https://github.com/datbi201/Multi-tool-Word-Add-in";
+                    h["X-Title"] = "Tro ly Ky thuat";
+                }
                 var bodyObj = new Dictionary<string, object>
                 {
                     { "model", model },
@@ -664,17 +1178,33 @@ namespace TroLyKyThuat
                         }
                     }
                 };
-                http = Transport.Send("POST", "https://api.openai.com/v1/chat/completions", h, MiniJson.Stringify(bodyObj), DefaultTimeoutMs);
+                string chatBase = customBase.Length > 0 ? customBase : baseUrl;
+                string chatBody = MiniJson.Stringify(bodyObj);
+                http = Transport.Send("POST", GetChatUrl(spec, chatBase), h, chatBody, DefaultTimeoutMs);
+                // Rev0.9.6.5: URL cổng tùy chỉnh thiếu "/v1" thì thử lại với "/v1" và dùng địa chỉ đúng cho các lần sau
+                bool customEndpoint = customBase.Length > 0 || prov == "openai-compat";
+                if (customEndpoint && (http.StatusCode == 404 || http.StatusCode == 405) && WithV1(chatBase).Length > 0)
+                {
+                    AiHttpResponse http2 = Transport.Send("POST", GetChatUrl(spec, WithV1(chatBase)), h, chatBody, DefaultTimeoutMs);
+                    if (http2.StatusCode >= 200 && http2.StatusCode < 300 && string.IsNullOrEmpty(http2.Error))
+                    {
+                        http = http2;
+                        baseUrl = WithV1(chatBase);
+                        res.BaseUrl = baseUrl;
+                    }
+                }
             }
 
+            bool defaultHost = customBase.Length == 0 && (prov == "openai" || prov == "openrouter" || prov == "anthropic");
+            string authHint = (defaultHost && (http.StatusCode == 401 || http.StatusCode == 403)) ? " " + GatewayHint : "";
             if (!string.IsNullOrEmpty(http.Error))
             {
-                res.Error = Redact(ExtractErrorMessage(http.Body) ?? http.Error, k);
+                res.Error = Redact(ExtractErrorMessage(http.Body) ?? http.Error, k) + authHint;
                 return res;
             }
             if (http.StatusCode < 200 || http.StatusCode >= 300)
             {
-                res.Error = Redact(ExtractErrorMessage(http.Body) ?? ("Lỗi HTTP " + http.StatusCode), k);
+                res.Error = Redact(ExtractErrorMessage(http.Body) ?? ("Lỗi HTTP " + http.StatusCode), k) + authHint;
                 return res;
             }
 
@@ -769,7 +1299,27 @@ namespace TroLyKyThuat
         /// <summary>Kiểm tra khóa và model bằng một lời gọi tối giản trước khi lưu cài đặt.</summary>
         public static AiChatResult TestConnection(string apiKey, string model, double temp, int maxTokens)
         {
-            return Complete(apiKey, model,
+            return TestConnection(apiKey, "", "", model, temp, maxTokens);
+        }
+
+        public static AiChatResult TestConnection(string apiKey, string providerHint, string baseUrlHint, string model, double temp, int maxTokens)
+        {
+            string k, customBase;
+            ParseKeyInput(apiKey, out k, out customBase);
+            string baseUrl;
+            string prov = ResolveProviderAndBase(apiKey, providerHint, baseUrlHint, model, out baseUrl);
+            if (IsTranslateOnlyProvider(prov))
+            {
+                var h = new Dictionary<string, string> { { "Authorization", "DeepL-Auth-Key " + k } };
+                AiHttpResponse http = Transport.Send("GET", baseUrl + "/usage", h, null, DefaultTimeoutMs);
+                var r = new AiChatResult { Provider = prov, BaseUrl = baseUrl, Model = string.IsNullOrEmpty(model) ? "deepl-translate" : model };
+                if (!string.IsNullOrEmpty(http.Error)) { r.Error = Redact(ExtractErrorMessage(http.Body) ?? http.Error, k); return r; }
+                if (http.StatusCode < 200 || http.StatusCode >= 300) { r.Error = Redact(ExtractErrorMessage(http.Body) ?? ("Lỗi HTTP " + http.StatusCode), k); return r; }
+                r.Ok = true;
+                r.Text = "OK";
+                return r;
+            }
+            return Complete(apiKey, providerHint, baseUrlHint, model,
                 "You are a connection test assistant.",
                 "Respond ONLY with OK.",
                 temp, Math.Min(maxTokens, 64));
@@ -918,12 +1468,14 @@ namespace TroLyKyThuat
         public static AiChatResult SplitLongSentence(AppSettings st, string sentence, string context)
         {
             string key = Secret.Unprotect(st != null ? st.ApiKeyEnc : "");
+            string prov = st != null ? st.ApiProvider : "";
+            string baseUrl = st != null ? st.ApiBaseUrl : "";
             string model = st != null ? st.ApiModel : "";
             double temp = st != null ? st.AiTemp : 0.3;
             int maxTok = st != null ? st.AiMaxTokens : 1024;
 
             Tuple<string, string> prompt = BuildSplitPrompt(sentence, context);
-            AiChatResult r = Complete(key, model, prompt.Item1, prompt.Item2, temp, maxTok);
+            AiChatResult r = Complete(key, prov, baseUrl, model, prompt.Item1, prompt.Item2, temp, maxTok);
             if (!r.Ok) return r;
 
             string inLang = DetectLang(sentence);
@@ -931,7 +1483,7 @@ namespace TroLyKyThuat
             {
                 string targetLang = inLang == "en" ? "English" : "Vietnamese";
                 string retrySys = prompt.Item1 + "\n\nCRITICAL WARNING: Your previous answer was in the wrong language. Answer ONLY in " + targetLang + ". NEVER translate.";
-                AiChatResult r2 = Complete(key, model, retrySys, prompt.Item2, temp, maxTok);
+                AiChatResult r2 = Complete(key, prov, baseUrl, model, retrySys, prompt.Item2, temp, maxTok);
                 if (!r2.Ok) return r2;
                 if (LanguageMismatch(sentence, r2.Text))
                 {
@@ -955,12 +1507,14 @@ namespace TroLyKyThuat
         {
             suggestions = new List<string>();
             string key = Secret.Unprotect(st != null ? st.ApiKeyEnc : "");
+            string prov = st != null ? st.ApiProvider : "";
+            string baseUrl = st != null ? st.ApiBaseUrl : "";
             string model = st != null ? st.ApiModel : "";
             double temp = st != null ? st.AiTemp : 0.3;
             int maxTok = st != null ? st.AiMaxTokens : 512;
 
             Tuple<string, string> prompt = BuildSynonymPrompt(phrase, sentenceContext);
-            AiChatResult r = Complete(key, model, prompt.Item1, prompt.Item2, temp, maxTok);
+            AiChatResult r = Complete(key, prov, baseUrl, model, prompt.Item1, prompt.Item2, temp, maxTok);
             if (!r.Ok) return r;
             string origKey = TextKey(phrase);
             string phraseLang = DetectLang(phrase);
@@ -988,12 +1542,14 @@ namespace TroLyKyThuat
                 return new AiChatResult { Ok = false, Error = "Đoạn đang chọn có " + wc + " từ, vượt quá giới hạn tối đa " + MaxRewriteWords + " từ." };
 
             string key = Secret.Unprotect(st != null ? st.ApiKeyEnc : "");
+            string prov = st != null ? st.ApiProvider : "";
+            string baseUrl = st != null ? st.ApiBaseUrl : "";
             string model = st != null ? st.ApiModel : "";
             double temp = st != null ? st.AiTemp : 0.3;
             int maxTok = st != null ? st.AiMaxTokens : 1024;
 
             Tuple<string, string> prompt = BuildRewritePrompt(tone, selectedText, docContext);
-            AiChatResult r = Complete(key, model, prompt.Item1, prompt.Item2, temp, maxTok);
+            AiChatResult r = Complete(key, prov, baseUrl, model, prompt.Item1, prompt.Item2, temp, maxTok);
             if (!r.Ok) return r;
 
             string inLang = DetectLang(selectedText);
@@ -1001,7 +1557,7 @@ namespace TroLyKyThuat
             {
                 string targetLang = inLang == "en" ? "English" : "Vietnamese";
                 string retrySys = prompt.Item1 + "\n\nCRITICAL WARNING: Your previous answer was in the wrong language. Answer ONLY in " + targetLang + ". NEVER translate.";
-                AiChatResult r2 = Complete(key, model, retrySys, prompt.Item2, temp, maxTok);
+                AiChatResult r2 = Complete(key, prov, baseUrl, model, retrySys, prompt.Item2, temp, maxTok);
                 if (!r2.Ok) return r2;
                 if (LanguageMismatch(selectedText, r2.Text))
                 {
@@ -1154,22 +1710,38 @@ namespace TroLyKyThuat
                     return new AiChatResult { Ok = false, Error = "Đoạn đang chọn đã là " + (targetCode == "vi" ? "tiếng Việt" : "tiếng Anh") + ", hãy chọn ngôn ngữ đích khác hoặc chọn Viết lại." };
             }
             string key = Secret.Unprotect(st != null ? st.ApiKeyEnc : "");
+            string prov = st != null ? st.ApiProvider : "";
+            string baseUrl = st != null ? st.ApiBaseUrl : "";
             string model = st != null ? st.ApiModel : "";
             double temp = st != null ? st.AiTemp : 0.3;
             int maxTok = st != null ? st.AiMaxTokens : 1024;
-            Tuple<string, string> prompt = BuildTransformPrompt(tone, selectedText, docContext, rewrite, translate, targetCode);
-            AiChatResult r = Complete(key, model, prompt.Item1, prompt.Item2, temp, maxTok);
-            if (!r.Ok) return r;
-            if (WrongLanguage(selectedText, r.Text, translate, targetCode))
+            string effBase;
+            string effProv = ResolveProviderAndBase(key, prov, baseUrl, model, out effBase);
+            AiChatResult r;
+            if (IsTranslateOnlyProvider(effProv))
             {
-                string retrySys = prompt.Item1 + "\n\n" + RetryInstruction(translate, targetCode, SourceLangName(selectedText));
-                AiChatResult r2 = Complete(key, model, retrySys, prompt.Item2, temp, maxTok);
-                if (!r2.Ok) return r2;
-                if (WrongLanguage(selectedText, r2.Text, translate, targetCode))
-                    return new AiChatResult { Ok = false, Provider = r2.Provider, Model = r2.Model, TokensIn = r.TokensIn + r2.TokensIn, TokensOut = r.TokensOut + r2.TokensOut,
-                        Error = "AI trả lời sai ngôn ngữ (đã thử lại một lần). Không áp dụng." };
-                r2.TokensIn += r.TokensIn; r2.TokensOut += r.TokensOut;
-                r = r2;
+                if (rewrite)
+                    return new AiChatResult { Ok = false, Provider = effProv, Model = model,
+                        Error = "Khóa DeepL chỉ hỗ trợ dịch thuật (không hỗ trợ Viết lại). Hãy bỏ chọn Viết lại hoặc chọn khóa AI khác." };
+                r = TranslateWithDeepL(key, effProv, effBase, selectedText, targetCode);
+                if (!r.Ok) return r;
+            }
+            else
+            {
+                Tuple<string, string> prompt = BuildTransformPrompt(tone, selectedText, docContext, rewrite, translate, targetCode);
+                r = Complete(key, prov, baseUrl, model, prompt.Item1, prompt.Item2, temp, maxTok);
+                if (!r.Ok) return r;
+                if (WrongLanguage(selectedText, r.Text, translate, targetCode))
+                {
+                    string retrySys = prompt.Item1 + "\n\n" + RetryInstruction(translate, targetCode, SourceLangName(selectedText));
+                    AiChatResult r2 = Complete(key, prov, baseUrl, model, retrySys, prompt.Item2, temp, maxTok);
+                    if (!r2.Ok) return r2;
+                    if (WrongLanguage(selectedText, r2.Text, translate, targetCode))
+                        return new AiChatResult { Ok = false, Provider = r2.Provider, Model = r2.Model, TokensIn = r.TokensIn + r2.TokensIn, TokensOut = r.TokensOut + r2.TokensOut,
+                            Error = "AI trả lời sai ngôn ngữ (đã thử lại một lần). Không áp dụng." };
+                    r2.TokensIn += r.TokensIn; r2.TokensOut += r.TokensOut;
+                    r = r2;
+                }
             }
             if (translate && TranslationNumbers.Supports(targetCode))
             {
@@ -1180,6 +1752,84 @@ namespace TroLyKyThuat
                 r.Text = localized;
             }
             return r;
+        }
+
+        static string DeepLTargetCode(string code)
+        {
+            switch ((code ?? "").ToLowerInvariant())
+            {
+                case "vi": return "VI";
+                case "en": return "EN-US";
+                case "zh-cn": return "ZH-HANS";
+                case "ja": return "JA";
+                case "ko": return "KO";
+                case "ru": return "RU";
+                case "fr": return "FR";
+                case "de": return "DE";
+                case "es": return "ES";
+                case "id": return "ID";
+                default: return "EN-US";
+            }
+        }
+
+        static AiChatResult TranslateWithDeepL(string apiKey, string prov, string baseUrl, string text, string targetCode)
+        {
+            var res = new AiChatResult { Provider = prov, BaseUrl = baseUrl, Model = "deepl-translate" };
+            string k, customBase;
+            ParseKeyInput(apiKey, out k, out customBase);
+            var h = new Dictionary<string, string> { { "Authorization", "DeepL-Auth-Key " + k } };
+            var body = new Dictionary<string, object>
+            {
+                { "text", new[] { text ?? "" } },
+                { "target_lang", DeepLTargetCode(targetCode) }
+            };
+            AiHttpResponse http = Transport.Send("POST", baseUrl + "/translate", h, MiniJson.Stringify(body), DefaultTimeoutMs);
+            if (!string.IsNullOrEmpty(http.Error))
+            {
+                res.Error = Redact(ExtractErrorMessage(http.Body) ?? http.Error, k);
+                return res;
+            }
+            if (http.StatusCode < 200 || http.StatusCode >= 300)
+            {
+                res.Error = Redact(ExtractErrorMessage(http.Body) ?? ("Lỗi HTTP " + http.StatusCode), k);
+                return res;
+            }
+            var root = MiniJson.AsDict(MiniJson.Parse(http.Body));
+            var arr = root != null ? MiniJson.AsList(root.ContainsKey("translations") ? root["translations"] : null) : null;
+            if (arr != null && arr.Count > 0)
+            {
+                var t0 = MiniJson.AsDict(arr[0]);
+                res.Text = MiniJson.GetStr(t0, "text").Trim();
+            }
+            if (string.IsNullOrEmpty(res.Text))
+            {
+                res.Error = "DeepL không trả về nội dung dịch.";
+                return res;
+            }
+            res.Ok = true;
+            return res;
+        }
+
+        /// <summary>Hỏi đáp / yêu cầu tự do bằng ngôn ngữ tự nhiên (có thể kèm đoạn văn đang chọn trong Word).</summary>
+        public static AiChatResult AskAi(AppSettings st, string instruction, string selectedContext)
+        {
+            if (string.IsNullOrWhiteSpace(instruction))
+                return new AiChatResult { Ok = false, Error = "Hãy nhập câu hỏi hoặc yêu cầu cho AI." };
+            string key = Secret.Unprotect(st != null ? st.ApiKeyEnc : "");
+            string prov = st != null ? st.ApiProvider : "";
+            string baseUrl = st != null ? st.ApiBaseUrl : "";
+            string model = st != null ? st.ApiModel : "";
+            double temp = st != null ? st.AiTemp : 0.3;
+            int maxTok = st != null ? Math.Max(st.AiMaxTokens, 1024) : 1024;
+
+            string sys = "You are a helpful, accurate technical assistant inside Microsoft Word. " +
+                "Respond clearly in the language of the user's request (default Vietnamese if ambiguous). " +
+                "Keep numbers, units, formulas, and standard codes accurate. " +
+                "Return clean text ready to read or insert into a Word document.";
+            string usr = instruction.Trim();
+            if (!string.IsNullOrWhiteSpace(selectedContext))
+                usr += "\n\n--- Context selected in Word ---\n" + selectedContext.Trim();
+            return Complete(key, prov, baseUrl, model, sys, usr, temp, maxTok);
         }
 
         static string ExtractErrorMessage(string body)
@@ -1205,6 +1855,164 @@ namespace TroLyKyThuat
             }
             catch { }
             return null;
+        }
+    }
+
+    /// <summary>Một hồ sơ khóa API đã lưu (nhà cung cấp, endpoint, model, khóa mã hóa trong AppSettings).</summary>
+    public sealed class ApiProfile
+    {
+        public string Id = "";
+        public string Label = "";
+        public string Provider = "";
+        public string BaseUrl = "";
+        public string Model = "";
+        public string Key = "";
+
+        public static string FormatLabel(string provider, string model, string key, string baseUrl)
+        {
+            string pname = AiClient.ProviderDisplayName(provider);
+            string tail = "";
+            if (!string.IsNullOrEmpty(key)) tail = " (" + Secret.Mask(key) + ")";
+            else if (!string.IsNullOrEmpty(baseUrl)) tail = " (" + baseUrl + ")";
+            string m = string.IsNullOrEmpty(model) ? "" : (" / " + model);
+            return pname + m + tail;
+        }
+    }
+
+    /// <summary>Quản lý danh sách nhiều khóa API trong AppSettings.</summary>
+    public static class ApiProfiles
+    {
+        public static List<ApiProfile> Load(AppSettings st)
+        {
+            var list = new List<ApiProfile>();
+            if (st == null) return list;
+            try
+            {
+                string raw = Secret.Unprotect(st.ApiProfilesEnc);
+                var arr = MiniJson.AsList(MiniJson.Parse(raw));
+                if (arr != null)
+                {
+                    foreach (object item in arr)
+                    {
+                        var d = MiniJson.AsDict(item);
+                        if (d == null) continue;
+                        var p = new ApiProfile
+                        {
+                            Id = MiniJson.GetStr(d, "id"),
+                            Label = MiniJson.GetStr(d, "label"),
+                            Provider = MiniJson.GetStr(d, "provider"),
+                            BaseUrl = MiniJson.GetStr(d, "baseUrl"),
+                            Model = MiniJson.GetStr(d, "model"),
+                            Key = MiniJson.GetStr(d, "key")
+                        };
+                        if (p.Id.Length > 0 && (p.Key.Length > 0 || p.BaseUrl.Length > 0)) list.Add(p);
+                    }
+                }
+            }
+            catch { }
+            if (list.Count == 0 && (!string.IsNullOrEmpty(st.ApiKeyEnc) || !string.IsNullOrEmpty(st.ApiBaseUrl)))
+            {
+                string k = Secret.Unprotect(st.ApiKeyEnc);
+                if (!string.IsNullOrEmpty(k) || !string.IsNullOrEmpty(st.ApiBaseUrl))
+                {
+                    string prov = string.IsNullOrEmpty(st.ApiProvider) ? AiClient.ResolveProvider(k, st.ApiModel) : st.ApiProvider;
+                    string id = string.IsNullOrEmpty(st.ApiProfileId) ? "default" : st.ApiProfileId;
+                    list.Add(new ApiProfile
+                    {
+                        Id = id,
+                        Label = ApiProfile.FormatLabel(prov, st.ApiModel, k, st.ApiBaseUrl),
+                        Provider = prov,
+                        BaseUrl = st.ApiBaseUrl ?? "",
+                        Model = st.ApiModel ?? "",
+                        Key = k
+                    });
+                }
+            }
+            return list;
+        }
+
+        public static void SaveList(AppSettings st, List<ApiProfile> list)
+        {
+            if (st == null) return;
+            var arr = new List<object>();
+            if (list != null)
+            {
+                foreach (var p in list)
+                {
+                    if (p == null || (string.IsNullOrEmpty(p.Key) && string.IsNullOrEmpty(p.BaseUrl))) continue;
+                    arr.Add(new Dictionary<string, object>
+                    {
+                        { "id", p.Id ?? "" },
+                        { "label", p.Label ?? "" },
+                        { "provider", p.Provider ?? "" },
+                        { "baseUrl", p.BaseUrl ?? "" },
+                        { "model", p.Model ?? "" },
+                        { "key", p.Key ?? "" }
+                    });
+                }
+            }
+            st.ApiProfilesEnc = arr.Count == 0 ? "" : Secret.Protect(MiniJson.Stringify(arr));
+        }
+
+        public static ApiProfile Upsert(AppSettings st, string provider, string baseUrl, string model, string plainKey)
+        {
+            var list = Load(st);
+            string p = provider ?? "";
+            string b = baseUrl ?? "";
+            string m = model ?? "";
+            string k = plainKey ?? "";
+            ApiProfile match = null;
+            foreach (var item in list)
+            {
+                if (string.Equals(item.Provider, p, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(item.BaseUrl, b, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(item.Key, k, StringComparison.Ordinal))
+                {
+                    match = item; break;
+                }
+            }
+            if (match == null)
+            {
+                match = new ApiProfile { Id = Guid.NewGuid().ToString("N").Substring(0, 8) };
+                list.Add(match);
+            }
+            match.Provider = p; match.BaseUrl = b; match.Model = m; match.Key = k;
+            match.Label = ApiProfile.FormatLabel(p, m, k, b);
+            SaveList(st, list);
+            Apply(st, match);
+            return match;
+        }
+
+        public static bool Select(AppSettings st, string id)
+        {
+            var list = Load(st);
+            foreach (var item in list)
+            {
+                if (string.Equals(item.Id, id, StringComparison.Ordinal))
+                {
+                    Apply(st, item);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static void Delete(AppSettings st, string id)
+        {
+            var list = Load(st);
+            list.RemoveAll(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+            SaveList(st, list);
+            if (list.Count > 0) Apply(st, list[0]);
+            else { st.ApiProfileId = ""; st.ApiProvider = ""; st.ApiBaseUrl = ""; st.ApiKeyEnc = ""; st.ApiModel = ""; }
+        }
+
+        static void Apply(AppSettings st, ApiProfile p)
+        {
+            st.ApiProfileId = p.Id ?? "";
+            st.ApiProvider = p.Provider ?? "";
+            st.ApiBaseUrl = p.BaseUrl ?? "";
+            st.ApiModel = p.Model ?? "";
+            st.ApiKeyEnc = string.IsNullOrEmpty(p.Key) ? "" : Secret.Protect(p.Key);
         }
     }
 }
